@@ -135,6 +135,16 @@ export function intradayBucketStart(timeSec: number, tf: Timeframe): number | nu
   return Math.floor(timeSec / sec) * sec;
 }
 
+/**
+ * XAUUSD 4h bars requested in Brisbane session time: 09:00, 13:00, 17:00, 21:00,
+ * 01:00 and 05:00 Brisbane. Brisbane is UTC+10 year-round, so the 09:00 anchor is 23:00 UTC.
+ */
+export function brisbaneGold4hBucketStart(timeSec: number): number {
+  const fourHours = 4 * 60 * 60;
+  const anchorUtc = 23 * 60 * 60;
+  return Math.floor((timeSec - anchorUtc) / fourHours) * fourHours + anchorUtc;
+}
+
 /** First instant of the month after the month containing `timeSec` (UTC). */
 export function nextMonthStart(timeSec: number): number {
   const d = new Date(timeSec * 1000);
@@ -161,12 +171,22 @@ function msUntilNewYork(now: Date, hour: number, minute: number, weekday?: numbe
  * crypto rolls at 00:00 UTC (weeks on Monday), US stocks at 16:00 New York (weeks close Friday),
  * spot FX at 17:00 New York (weeks close Friday).
  */
-export function barCloseTime(tf: Timeframe, assetClass: AssetClass, lastBarSec: number, nowMs: number): number | null {
+export function barCloseTime(
+  tf: Timeframe,
+  assetClass: AssetClass,
+  lastBarSec: number,
+  nowMs: number,
+  brisbaneGold4h = false,
+): number | null {
   const sec = tfSeconds(tf);
   if (sec < DAY) {
     // Intraday bars are fixed-length buckets: count down from the bucket that contains *now*, so the
     // label keeps running across the boundary even before the first tick of the new bar arrives.
     const nowSec = Math.floor(nowMs / 1000);
+    if (tf === '4h' && brisbaneGold4h) {
+      const bucket = Math.max(brisbaneGold4hBucketStart(lastBarSec), brisbaneGold4hBucketStart(nowSec));
+      return (bucket + sec) * 1000;
+    }
     const bucket = Math.max(Math.floor(lastBarSec / sec), Math.floor(nowSec / sec));
     return (bucket * sec + sec) * 1000;
   }
