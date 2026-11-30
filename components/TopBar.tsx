@@ -21,7 +21,9 @@ import {
   TrendingUp,
   Undo2,
 } from 'lucide-react';
+import { Sparkles } from 'lucide-react';
 import { useTerminal } from './terminal-store';
+import { AnalysePanel } from './AnalysePanel';
 import { useDataSource } from '@/lib/useDataSource';
 import { Menu, MenuItem, MenuLabel, MenuSeparator } from './Menu';
 import { useRateLimits } from '@/lib/rateBudget';
@@ -199,6 +201,7 @@ export default function TopBar() {
   const t = useTerminal();
   const pane = t.activePane;
   const dataSource = useDataSource();
+  const [analyseOpen, setAnalyseOpen] = useState(false);
 
   const toggleFullscreen = () => {
     if (document.fullscreenElement) void document.exitFullscreen();
@@ -359,12 +362,29 @@ export default function TopBar() {
 
       {/* Right side */}
       <div className="ml-auto flex items-center gap-3 pr-1">
+        <button
+          type="button"
+          onClick={() => setAnalyseOpen(true)}
+          title="Analyse the market and get a trade"
+          className="flex h-8 items-center gap-1.5 rounded bg-tv-accent px-3 text-[13px] font-medium text-white transition hover:brightness-110"
+        >
+          <Sparkles size={15} />
+          Analyse
+        </button>
         <MarketStatus />
         <span className="hidden text-[12px] text-tv-muted lg:inline">
           {dataSource === 'demo' ? 'Simulated feed' : 'Data by Polygon.io'}
         </span>
         <IconButton icon={<Maximize2 size={16} />} title="Toggle fullscreen" onClick={toggleFullscreen} />
       </div>
+
+      {analyseOpen && (
+        <AnalysePanel
+          symbols={t.watchlist.length ? t.watchlist : [pane.symbol]}
+          timeframe={pane.timeframe}
+          onClose={() => setAnalyseOpen(false)}
+        />
+      )}
     </header>
   );
 }
