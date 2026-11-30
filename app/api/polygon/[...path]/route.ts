@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
+import { serveDemoQuery } from '@/lib/demo/provider';
 import {
   classifyPath,
   isUnlimited,
@@ -255,16 +256,31 @@ export async function GET(req: NextRequest, ctx: { params: Promise<{ path: strin
   const path = (segments ?? []).map(encodeURIComponent).join('/');
 
   if (!path || !/^v[123]\//.test(path)) return errorResponse(404, 'Unknown Polygon endpoint.');
-  if (!process.env.POLYGON_API_KEY) {
-    return errorResponse(
-      500,
-      'POLYGON_API_KEY is not configured on the server. Copy .env.example to .env.local and add your Polygon API key, then restart.',
-    );
-  }
 
   const url = new URL(req.url);
   const search = url.searchParams;
   search.delete('apiKey');
+
+  // No key → serve the built-in simulator rather than failing the whole terminal.
+  if (!process.env.POLYGON_API_KEY) {
+    const demo = serveDemoQuery(path, search);
+    if (demo) {
+      return new NextResponse(demo.body, {
+        status: demo.status,
+        headers: {
+          'content-type': demo.contentType,
+          'cache-control': 'no-store',
+          'x-data-source': 'demo',
+        },
+      });
+    }
+    return errorResponse(
+      501,
+      'This endpoint has no demo data. Add POLYGON_API_KEY to .env.local (see .env.example) and restart to use live Polygon data.',
+      { 'x-data-source': 'demo' },
+    );
+  }
+
   const priority: 0 | 1 = search.get('_prio') === 'low' ? 1 : 0;
   const qs = search.toString();
   const cacheKey = `${path}?${qs.replace(/(^|&)_prio=low/, '')}`;
