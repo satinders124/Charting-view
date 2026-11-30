@@ -209,7 +209,7 @@ export default function TopBar() {
   };
 
   return (
-    <header className="flex h-12 shrink-0 items-center gap-0.5 border-b border-tv-border bg-tv-panel px-2">
+    <header className="flex h-12 shrink-0 items-center gap-0.5 overflow-x-auto border-b border-tv-border bg-tv-panel px-2 [scrollbar-width:none]">
       {/* Brand */}
       <div className="mr-2 flex items-center gap-2 px-1">
         <span className="flex h-7 w-7 items-center justify-center rounded-md bg-tv-accent/20 text-tv-accent">
@@ -232,7 +232,7 @@ export default function TopBar() {
         <MenuItem label="Toggle watchlist" hint={t.watchlist.includes(pane.symbol) ? '★ remove' : '☆ add'} onClick={() => t.toggleWatchlist(pane.symbol)} />
       </Menu>
 
-      <div className="mx-1 h-6 w-px bg-tv-border" />
+      <div className="mx-1 hidden h-6 w-px shrink-0 bg-tv-border lg:block" />
 
       {/* Timeframe */}
       <Menu
@@ -282,7 +282,7 @@ export default function TopBar() {
         className="w-72"
         trigger={(open) => (
           <ToolButton active={open} icon={<Activity size={16} />} title="Indicators">
-            Indicators
+            <span className="hidden lg:inline">Indicators</span>
           </ToolButton>
         )}
       >
@@ -332,33 +332,82 @@ export default function TopBar() {
         ))}
       </Menu>
 
-      <div className="mx-1 h-6 w-px bg-tv-border" />
+      <div className="mx-1 hidden h-6 w-px shrink-0 bg-tv-border lg:block" />
 
       {/* Reset chart view */}
-      <IconButton icon={<RotateCcw size={16} />} title="Reset chart view (fit all bars)" onClick={t.resetChartView} />
+      <div className="hidden lg:block">
+        <IconButton icon={<RotateCcw size={16} />} title="Reset chart view (fit all bars)" onClick={t.resetChartView} />
+      </div>
 
-      {/* Drawing tools */}
-      {DRAWING_TOOLS.map((d) => (
+      {/*
+        Drawing tools. On a phone there is no room for nine icons in a row, and the
+        ones that overflowed were unreachable with no way to scroll the bar, so they
+        collapse into a menu below the lg breakpoint.
+      */}
+      <div className="hidden items-center gap-0.5 lg:flex">
+        {DRAWING_TOOLS.map((d) => (
+          <IconButton
+            key={d.id}
+            active={t.tool === d.id}
+            icon={TOOL_ICONS[d.id]}
+            title={`${d.label} — ${d.hint}`}
+            onClick={() => t.setTool(t.tool === d.id ? 'cursor' : d.id)}
+          />
+        ))}
         <IconButton
-          key={d.id}
-          active={t.tool === d.id}
-          icon={TOOL_ICONS[d.id]}
-          title={`${d.label} — ${d.hint}`}
-          onClick={() => t.setTool(t.tool === d.id ? 'cursor' : d.id)}
+          icon={<Undo2 size={16} />}
+          title="Undo last drawing (Ctrl+Z)"
+          onClick={t.undoDrawing}
+          disabled={!pane.undoStack.length}
         />
-      ))}
-      <IconButton
-        icon={<Undo2 size={16} />}
-        title="Undo last drawing (Ctrl+Z)"
-        onClick={t.undoDrawing}
-        disabled={!pane.undoStack.length}
-      />
-      <IconButton
-        icon={<Trash size={16} />}
-        title="Remove all drawings on this chart"
-        onClick={t.clearDrawings}
-        disabled={!pane.drawings.length}
-      />
+        <IconButton
+          icon={<Trash size={16} />}
+          title="Remove all drawings on this chart"
+          onClick={t.clearDrawings}
+          disabled={!pane.drawings.length}
+        />
+      </div>
+
+      {/* Compact drawing menu for narrow screens */}
+      <div className="lg:hidden">
+        <Menu
+          align="right"
+          className="w-52"
+          trigger={(open) => (
+            <ToolButton
+              active={open || t.tool !== 'cursor'}
+              icon={TOOL_ICONS[t.tool] ?? TOOL_ICONS.cursor}
+              title="Drawing tools"
+            >
+              <span className="sr-only">Drawing tools</span>
+            </ToolButton>
+          )}
+        >
+          <MenuLabel>Drawing tools</MenuLabel>
+          {DRAWING_TOOLS.map((d) => (
+            <MenuItem
+              key={d.id}
+              icon={TOOL_ICONS[d.id]}
+              label={d.label}
+              checked={t.tool === d.id}
+              onClick={() => t.setTool(t.tool === d.id ? 'cursor' : d.id)}
+            />
+          ))}
+          <MenuSeparator />
+          <MenuItem
+            icon={<Undo2 size={16} />}
+            label="Undo last drawing"
+            disabled={!pane.undoStack.length}
+            onClick={t.undoDrawing}
+          />
+          <MenuItem
+            icon={<Trash size={16} />}
+            label="Remove all drawings"
+            disabled={!pane.drawings.length}
+            onClick={t.clearDrawings}
+          />
+        </Menu>
+      </div>
 
       {/* Right side */}
       <div className="ml-auto flex items-center gap-3 pr-1">
@@ -369,13 +418,15 @@ export default function TopBar() {
           className="flex h-8 items-center gap-1.5 rounded bg-tv-accent px-3 text-[13px] font-medium text-white transition hover:brightness-110"
         >
           <Sparkles size={15} />
-          Analyse
+          <span className="hidden sm:inline">Analyse</span>
         </button>
         <MarketStatus />
         <span className="hidden text-[12px] text-tv-muted lg:inline">
           {dataSource === 'demo' ? 'Simulated feed' : 'Data by Polygon.io'}
         </span>
-        <IconButton icon={<Maximize2 size={16} />} title="Toggle fullscreen" onClick={toggleFullscreen} />
+        <div className="hidden lg:block">
+          <IconButton icon={<Maximize2 size={16} />} title="Toggle fullscreen" onClick={toggleFullscreen} />
+        </div>
       </div>
 
       {analyseOpen && (
