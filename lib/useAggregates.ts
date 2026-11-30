@@ -8,7 +8,7 @@ import { useRateLimits } from './rateBudget';
 import { isUnlimited } from './rateLimits';
 import { assetClassLabel } from './symbols';
 import { marketStatus } from './timeframes';
-import { fromDate, getTimeframe, isoDate, nextMonthStart, refreshIntervalMs, tfSeconds, toDate } from './timeframes';
+import { brisbaneGold4hBucketStart, fromDate, getTimeframe, isoDate, nextMonthStart, refreshIntervalMs, tfSeconds, toDate } from './timeframes';
 import { useLiveStream, type LiveTick, type StreamStatus } from './useLiveStream';
 
 export type AggStatus = 'idle' | 'loading' | 'refreshing' | 'ready' | 'error';
@@ -67,7 +67,7 @@ const DAY = 86_400;
  * bars are kept on the REST bars' own alignment (the next regular refresh replaces everything with
  * authoritative data).
  */
-function mergeTick(candles: Candle[], tick: LiveTick, timeframe: Timeframe): Candle[] | null {
+function mergeTick(candles: Candle[], tick: LiveTick, timeframe: Timeframe, brisbaneGold4h = false): Candle[] | null {
   if (!candles.length) return null;
   const last = candles[candles.length - 1];
   const lastT = last.time as number;
@@ -75,7 +75,9 @@ function mergeTick(candles: Candle[], tick: LiveTick, timeframe: Timeframe): Can
   let barTime: number;
   let isNew = false;
   if (sec < DAY) {
-    barTime = Math.floor(tick.time / sec) * sec;
+    barTime = timeframe === '4h' && brisbaneGold4h
+      ? brisbaneGold4hBucketStart(tick.time)
+      : Math.floor(tick.time / sec) * sec;
     if (barTime > lastT) isNew = true;
     else if (barTime < lastT) return null;
   } else {
@@ -103,6 +105,27 @@ function mergeTick(candles: Candle[], tick: LiveTick, timeframe: Timeframe): Can
   ];
 }
 
+/** Rebuild XAUUSD 4h OHLCV from 1h bars so boundaries follow Brisbane's 09:00 market reopen. */
+function aggregateBrisbaneGold4h(hourly: Candle[]): Candle[] {
+  const buckets = new Map<number, Candle>();
+  for (const candle of hourly) {
+    const start = brisbaneGold4hBucketStart(candle.time as number);
+    const current = buckets.get(start);
+    if (!current) {
+      buckets.set(start, { ...candle, time: start as UTCTimestamp, streamed: undefined });
+      continue;
+    }
+    buckets.set(start, {
+      ...current,
+      high: Math.max(current.high, candle.high),
+      low: Math.min(current.low, candle.low),
+      close: candle.close,
+      volume: current.volume == null && candle.volume == null ? undefined : (current.volume ?? 0) + (candle.volume ?? 0),
+    });
+  }
+  return [...buckets.values()].sort((a, b) => (a.time as number) - (b.time as number));
+}
+
 function aggsUrlForRange(symbol: string, timeframe: Timeframe, from: string, to: string): string {
   const tf = getTimeframe(timeframe);
   return (
@@ -122,13 +145,13 @@ export function buildAggsUrl(symbol: string, timeframe: Timeframe): string {
  * history into safe 28-day windows (under 50k base minutes) so unlimited FX/crypto charts get the full
  * lookback instead of a few weeks of bars.
  */
-export function buildAggsUrls(symbol: string, timeframe: Timeframe, chunkHours = false): string[] {
+export function buildAggsUrls(symbol: string, timeframe: Timeframe, chunkHours = false, lookbackDays = getTimeframe(timeframe).lookbackDays): string[] {
   const tf = getTimeframe(timeframe);
-  if (!chunkHours || tf.timespan !== 'hour') return [buildAggsUrl(symbol, timeframe)];
+  if (!chunkHours || tf.timespan !== 'hour') return [aggsUrlForRange(symbol, timeframe, fromDate(lookbackDays), toDate())];
 
   const endDate = toDate();
   const end = new Date(`${endDate}T00:00:00Z`);
-  let cursor = new Date(`${fromDate(tf.lookbackDays)}T00:00:00Z`);
+  let cursor = new Date(`${fromDate(lookbackDays)}T00:00:00Z`);
   const urls: string[] = [];
   while (cursor <= end) {
     const chunkEnd = new Date(cursor);
@@ -194,6 +217,7 @@ function toCandles(results: PolygonAgg[] | undefined): Candle[] {
  */
 export function useAggregates(symbol: string, timeframe: Timeframe, assetClass: AssetClass) {
   const key = `${symbol}:${timeframe}`;
+  const brisbaneGold4h = symbol === 'C:XAUUSD' && timeframe === '4h';
   const [state, setState] = useState<AggState>(EMPTY);
   const [attempt, setAttempt] = useState(0);
   const [streaming, setStreaming] = useState<StreamStatus>('off');
@@ -214,7 +238,7 @@ export function useAggregates(symbol: string, timeframe: Timeframe, assetClass: 
     onTick: (tick) =>
       setState((s) => {
         if (s.key !== key || !s.candles.length || s.status === 'error') return s;
-        const candles = mergeTick(s.candles, tick, timeframe);
+        const candles = mergeTick(s.candles, tick, timeframe, brisbaneGold4h);
         return candles ? { ...s, candles, status: 'ready', updatedAt: Date.now() } : s;
       }),
   });
@@ -233,7 +257,10 @@ export function useAggregates(symbol: string, timeframe: Timeframe, assetClass: 
 
       try {
         const chunkHours = isUnlimited(assetBudgetLimit) && (assetClass === 'forex' || assetClass === 'crypto');
-        const urls = buildAggsUrls(symbol, timeframe, chunkHours);
+        const sourceTimeframe: Timeframe = brisbaneGold4h ? '1h' : timeframe;
+        const urls = brisbaneGold4h
+          ? buildAggsUrls(symbol, sourceTimeframe, chunkHours, getTimeframe('4h').lookbackDays)
+          : buildAggsUrls(symbol, sourceTimeframe, chunkHours);
         const parts = await Promise.all(
           urls.map(async (url) => {
             try {
@@ -273,7 +300,8 @@ export function useAggregates(symbol: string, timeframe: Timeframe, assetClass: 
           return;
         }
 
-        const fresh = toCandles(valid.flatMap(({ data }) => data?.results ?? []));
+        const fetched = toCandles(valid.flatMap(({ data }) => data?.results ?? []));
+        const fresh = brisbaneGold4h ? aggregateBrisbaneGold4h(fetched) : fetched;
         setState((s) => {
           // Keep the live-built forming bars that REST (which lags by a whole bar) doesn't know yet,
           // so a background reconcile never makes the chart visibly snap backwards.
@@ -329,7 +357,7 @@ export function useAggregates(symbol: string, timeframe: Timeframe, assetClass: 
         for (const t of ticks) {
           const sec = t.time as number;
           if (sec <= cursorSec) continue;
-          const next = mergeTick(candles, { time: sec, open: t.open, high: t.high, low: t.low, price: t.close, volume: t.volume ?? 0 }, timeframe);
+          const next = mergeTick(candles, { time: sec, open: t.open, high: t.high, low: t.low, price: t.close, volume: t.volume ?? 0 }, timeframe, brisbaneGold4h);
           if (next) candles = next;
           if (sec > newest) newest = sec;
         }
