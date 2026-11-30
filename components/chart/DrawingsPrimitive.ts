@@ -12,6 +12,7 @@ import type {
   SeriesAttachedParameter,
   Time,
 } from 'lightweight-charts';
+import type { ExtendMode, LineStyleName, DrawingStyle } from '@/lib/types';
 import { DEFAULT_DRAWING_COLOR, DRAWING_TOOLS, FIB_LEVELS, extendRay, hitTestBody, type Size, type XY } from '@/lib/drawings';
 import type { Drawing, DrawingKind, DrawingPoint, DrawingTool } from '@/lib/types';
 import { uid } from '@/lib/format';
@@ -72,6 +73,60 @@ const HIT_TOLERANCE_TOUCH = 14;
 /** Drawn larger on touch so the grabbed point is visible under the fingertip. */
 const HANDLE_RADIUS_TOUCH = 8;
 const FONT = '11px -apple-system, BlinkMacSystemFont, "Trebuchet MS", Roboto, Ubuntu, sans-serif';
+
+/** Dash pattern in px for a named line style, scaled with stroke width. */
+function dashFor(style: LineStyleName | undefined, width: number): number[] {
+  const w = Math.max(1, width);
+  switch (style) {
+    case 'dashed':
+      return [6 * w * 0.7, 4 * w * 0.7];
+    case 'dotted':
+      return [w, 3 * w];
+    default:
+      return [];
+  }
+}
+
+/** Push a point back along its own slope until it leaves the pane. */
+function projectBack(a: XY, b: XY, width: number, height: number): XY {
+  const dx = a.x - b.x;
+  const dy = a.y - b.y;
+  let t = 1;
+  if (Math.abs(dx) > Math.abs(dy)) t = dx === 0 ? 0 : (dx > 0 ? width + 500 : -(width + 500)) / dx;
+  else t = dy === 0 ? 0 : (dy > 0 ? height + 500 : -(height + 500)) / dy;
+  const k = Math.abs(t);
+  return { x: a.x + dx * k, y: a.y + dy * k };
+}
+
+/** Push a point forward along its own slope until it leaves the pane. */
+function projectForward(a: XY, b: XY, width: number, height: number): XY {
+  const dx = b.x - a.x;
+  const dy = b.y - a.y;
+  let k = 1;
+  if (Math.abs(dx) > Math.abs(dy)) k = dx === 0 ? 0 : (dx > 0 ? width + 500 : -(width + 500)) / dx;
+  else k = dy === 0 ? 0 : (dy > 0 ? height + 500 : -(height + 500)) / dy;
+  k = Math.abs(k);
+  return { x: a.x + dx * k, y: a.y + dy * k };
+}
+
+/** Resolve how far a horizontal edge should extend beyond the shape's anchors. */
+function extendBounds(
+  mode: ExtendMode | undefined,
+  x0: number,
+  x1: number,
+  width: number,
+): { from: number; to: number } {
+  switch (mode) {
+    case 'left':
+      return { from: 0, to: x1 };
+    case 'right':
+      return { from: x0, to: width };
+    case 'both':
+      return { from: 0, to: width };
+    default:
+      return { from: x0, to: x1 };
+  }
+}
 
 function roundRectPath(ctx: CanvasRenderingContext2D, x: number, y: number, w: number, h: number, r: number) {
   ctx.beginPath();
@@ -193,6 +248,27 @@ export class DrawingsPrimitive implements ISeriesPrimitive<Time> {
 
   hasPending(): boolean {
     return this.pending !== null;
+  }
+
+  /** Replace a drawing in place (used by the settings dialog). */
+  updateDrawing(next: Drawing): void {
+    const idx = this.drawings.findIndex((d) => d.id === next.id);
+    if (idx < 0) return;
+    const copy = this.drawings.slice();
+    copy[idx] = next;
+    this.commit(copy);
+  }
+
+  /** Id of the currently selected drawing, if any. */
+  getSelectedId(): string | null {
+    return this.selectedId;
+  }
+
+  /** Programmatic selection, so a settings dialog can target a drawing. */
+  select(id: string | null): void {
+    this.selectedId = id;
+    this.handlers?.onSelect(id);
+    this.requestUpdate();
   }
 
   removeSelected(): boolean {
@@ -472,12 +548,51 @@ export class DrawingsPrimitive implements ISeriesPrimitive<Time> {
 
   render(ctx: CanvasRenderingContext2D, width: number, height: number) {
     for (const d of this.drawings) {
-      this.drawShape(ctx, d.kind, d.points, d.color, false, d.id === this.selectedId, width, height);
+      this.drawShape(ctx, d.kind, d.points, d.color, false, d.id === this.selectedId, width, height, d.style);
     }
     if (this.pending) {
       const pts = [this.pending.points[0], this.pending.hover ?? this.pending.points[0]];
       this.drawShape(ctx, this.pending.kind, pts, DEFAULT_DRAWING_COLOR, true, false, width, height);
     }
+  }
+
+  /**
+   * Free text attached to a drawing. Drawn inside the shape near the first anchor,
+   * which is where TradingView puts it by default.
+   */
+  private drawTextLabel(
+    ctx: CanvasRenderingContext2D,
+    style: DrawingStyle,
+    points: DrawingPoint[],
+    px: XY[],
+    width: number,
+    height: number,
+  ) {
+    const t = style.text;
+    if (!t?.show || !t.content?.trim()) return;
+    const size = t.size ?? 12;
+    ctx.save();
+    ctx.font = `${size}px -apple-system, BlinkMacSystemFont, "Trebuchet MS", Roboto, Ubuntu, sans-serif`;
+    ctx.fillStyle = t.color ?? '#ffffff';
+    ctx.textBaseline = 'top';
+    const lines = t.content.split('\n');
+    const x0 = px[0].x;
+    const y0 = px.length > 1 ? Math.min(px[0].y, px[1].y) : px[0].y;
+    let x = x0 + 6;
+    let align: CanvasTextAlign = 'left';
+    if (t.align === 'center') {
+      align = 'center';
+      x = px.length > 1 ? (px[0].x + px[1].x) / 2 : x0;
+    } else if (t.align === 'right') {
+      align = 'right';
+      x = px.length > 1 ? Math.max(px[0].x, px[1].x) - 6 : x0 + 6;
+    }
+    ctx.textAlign = align;
+    lines.forEach((line, i) => {
+      ctx.fillText(line, Math.max(4, Math.min(x, width - 4)), Math.max(2, Math.min(y0 + 6 + i * (size + 3), height - 4)));
+    });
+    void points;
+    ctx.restore();
   }
 
   private drawShape(
@@ -489,25 +604,34 @@ export class DrawingsPrimitive implements ISeriesPrimitive<Time> {
     selected: boolean,
     width: number,
     height: number,
+    style?: DrawingStyle,
   ) {
     const px = points.map((p) => this.toPixel(p));
     if (px.some((p) => !p)) return;
     const p = px as XY[];
+    const st = style ?? {};
 
     ctx.save();
-    ctx.lineWidth = 2;
+    ctx.lineWidth = st.width ?? 2;
     ctx.lineCap = 'round';
-    ctx.strokeStyle = color;
-    if (dashed) ctx.setLineDash([6, 5]);
+    ctx.lineJoin = 'round';
+    ctx.strokeStyle = st.color ?? color;
+    ctx.setLineDash(dashFor(dashed ? 'dashed' : st.lineStyle, ctx.lineWidth));
     ctx.font = FONT;
 
     switch (kind) {
       case 'trendline': {
         if (p.length < 2) break;
+        let a = p[0];
+        let b = p[1];
+        // Extend along the same slope until the line leaves the pane.
+        if (st.extend === 'left' || st.extend === 'both') a = projectBack(a, b, width, height);
+        if (st.extend === 'right' || st.extend === 'both') b = projectForward(a, p[1], width, height);
         ctx.beginPath();
-        ctx.moveTo(p[0].x, p[0].y);
-        ctx.lineTo(p[1].x, p[1].y);
+        ctx.moveTo(a.x, a.y);
+        ctx.lineTo(b.x, b.y);
         ctx.stroke();
+        this.drawTextLabel(ctx, st, points, p, width, height);
         break;
       }
       case 'ray': {
@@ -520,12 +644,15 @@ export class DrawingsPrimitive implements ISeriesPrimitive<Time> {
         break;
       }
       case 'hline': {
-        ctx.setLineDash([]);
+        const bounds = extendBounds(st.extend === 'none' ? 'both' : (st.extend ?? 'both'), 0, width, width);
         ctx.beginPath();
-        ctx.moveTo(0, p[0].y);
-        ctx.lineTo(width, p[0].y);
+        ctx.moveTo(bounds.from, p[0].y);
+        ctx.lineTo(bounds.to, p[0].y);
         ctx.stroke();
-        this.drawPill(ctx, 8, p[0].y, points[0].price.toFixed(this.pricePrecision), color, '#ffffff');
+        if (st.priceLabel !== false) {
+          this.drawPill(ctx, 8, p[0].y, points[0].price.toFixed(this.pricePrecision), st.color ?? color, '#ffffff');
+        }
+        this.drawTextLabel(ctx, st, points, p, width, height);
         break;
       }
       case 'rect': {
@@ -534,11 +661,37 @@ export class DrawingsPrimitive implements ISeriesPrimitive<Time> {
         const y = Math.min(p[0].y, p[1].y);
         const w = Math.abs(p[0].x - p[1].x);
         const h = Math.abs(p[0].y - p[1].y);
-        ctx.globalAlpha = 0.16;
-        ctx.fillStyle = color;
-        ctx.fillRect(x, y, w, h);
-        ctx.globalAlpha = 1;
-        ctx.strokeRect(x, y, w, h);
+
+        const bg = st.background ?? {};
+        if (bg.show !== false) {
+          ctx.globalAlpha = bg.opacity ?? 0.16;
+          ctx.fillStyle = bg.color ?? st.color ?? color;
+          ctx.fillRect(x, y, w, h);
+          ctx.globalAlpha = 1;
+        }
+
+        // Horizontal edges can stretch; vertical edges stay on the anchors.
+        const span = extendBounds(st.extend, x, x + w, width);
+        ctx.strokeRect(span.from, y, span.to - span.from, h);
+
+        const mid = st.middleLine ?? {};
+        if (mid.show) {
+          const saved = ctx.strokeStyle;
+          const savedDash = ctx.getLineDash();
+          ctx.strokeStyle = mid.color ?? '#787b86';
+          ctx.setLineDash(dashFor(mid.style ?? 'dashed', ctx.lineWidth));
+          ctx.beginPath();
+          ctx.moveTo(span.from, y + h / 2);
+          ctx.lineTo(span.to, y + h / 2);
+          ctx.stroke();
+          ctx.strokeStyle = saved;
+          ctx.setLineDash(savedDash);
+        }
+
+        if (st.priceLabel) {
+          this.drawPill(ctx, span.to - 64, y, points[1].price.toFixed(this.pricePrecision), st.color ?? color, '#ffffff');
+        }
+        this.drawTextLabel(ctx, st, points, p, width, height);
         break;
       }
       case 'fib': {

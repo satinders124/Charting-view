@@ -28,6 +28,7 @@ import {
 import { Check, ChevronRight, LoaderCircle, RefreshCw, RotateCcw, Settings2, Trash, TriangleExclamationPoint, X } from 'lucide-react';
 import { useAggregates } from '@/lib/useAggregates';
 import { useDrawingInput, type DrawingInputHandlers } from '@/lib/useDrawingInput';
+import DrawingSettings from './DrawingSettings';
 import { polygonFetch } from '@/lib/polygonFetch';
 import { ASSET_CLASS_COLORS, displaySymbol, pricePrecisionFor } from '@/lib/symbols';
 import { formatChange, formatPct, formatPrice, formatVolume } from '@/lib/format';
@@ -625,6 +626,8 @@ export default function ChartPane({ pane, active, registerController, unregister
   const [contextMenu, setContextMenu] = useState<{ x: number; y: number; kind: 'chart' | 'axis' } | null>(null);
   /** Which drawing is currently selected, so it can be deleted without a keyboard. */
   const [selectedDrawingId, setSelectedDrawingId] = useState<string | null>(null);
+  /** The drawing whose settings dialog is open. */
+  const [settingsFor, setSettingsFor] = useState<string | null>(null);
   const [submenu, setSubmenu] = useState<'timezone' | 'session' | null>(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const axisTouchTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -979,6 +982,29 @@ export default function ChartPane({ pane, active, registerController, unregister
   const longPressTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const longPressOrigin = useRef<{ x: number; y: number } | null>(null);
 
+  /**
+   * Double-tap (touch) or double-click (mouse) on a drawing opens its settings,
+   * matching TradingView. Detect it here rather than with onDoubleClick because
+   * touch browsers synthesise click inconsistently after a tap gesture.
+   */
+  const lastTap = useRef<{ t: number; x: number; y: number } | null>(null);
+  const handleDoubleTap = useCallback(
+    (e: ReactPointerEvent<HTMLDivElement>) => {
+      const now = Date.now();
+      const prev = lastTap.current;
+      lastTap.current = { t: now, x: e.clientX, y: e.clientY };
+      if (!prev || now - prev.t > 320) return;
+      if (Math.hypot(e.clientX - prev.x, e.clientY - prev.y) > 24) return;
+      if (tool !== 'cursor') return;
+      const id = primRef.current?.getSelectedId();
+      if (id) {
+        setSettingsFor(id);
+        lastTap.current = null;
+      }
+    },
+    [tool],
+  );
+
   const clearLongPress = useCallback(() => {
     if (longPressTimer.current) clearTimeout(longPressTimer.current);
     longPressTimer.current = null;
@@ -1109,6 +1135,7 @@ export default function ChartPane({ pane, active, registerController, unregister
         style={{ touchAction: tool === 'cursor' ? undefined : 'none' }}
         onPointerDown={(e) => {
           handleLongPressStart(e);
+          handleDoubleTap(e);
           drawingInput.onPointerDown(e);
         }}
         onPointerMove={(e) => {
@@ -1128,6 +1155,25 @@ export default function ChartPane({ pane, active, registerController, unregister
       {sessionMarkers.map((x, i) => (
         <div key={`session-marker-${i}-${Math.round(x)}`} aria-hidden="true" className="pointer-events-none absolute top-0 bottom-6 z-[4] border-l border-dashed border-tv-muted/60" style={{ left: x }} />
       ))}
+      {settingsFor && (() => {
+        const target = pane.drawings.find((d) => d.id === settingsFor);
+        if (!target) return null;
+        return (
+          <DrawingSettings
+            drawing={target}
+            onClose={() => setSettingsFor(null)}
+            onSave={(next) => {
+              primRef.current?.updateDrawing(next);
+              setSettingsFor(null);
+            }}
+            onDelete={() => {
+              primRef.current?.select(target.id);
+              primRef.current?.removeSelected();
+              setSettingsFor(null);
+            }}
+          />
+        );
+      })()}
       {contextMenu && (
         <div
           role="menu"
@@ -1150,18 +1196,31 @@ export default function ChartPane({ pane, active, registerController, unregister
           {contextMenu.kind === 'chart' ? (
             <>
               {selectedDrawingId && (
-                <button
-                  type="button"
-                  role="menuitem"
-                  className="flex w-full items-center gap-2 px-3 py-2.5 text-left text-[13px] text-tv-down hover:bg-tv-panel-2 sm:py-2"
-                  onClick={() => {
-                    primRef.current?.removeSelected();
-                    setSelectedDrawingId(null);
-                    setContextMenu(null);
-                  }}
-                >
-                  <Trash size={14} /> Delete drawing
-                </button>
+                <>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    className="flex w-full items-center gap-2 px-3 py-2.5 text-left text-[13px] text-tv-text hover:bg-tv-panel-2 sm:py-2"
+                    onClick={() => {
+                      setSettingsFor(selectedDrawingId);
+                      setContextMenu(null);
+                    }}
+                  >
+                    <Settings2 size={14} className="text-tv-muted" /> Drawing settings
+                  </button>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    className="flex w-full items-center gap-2 px-3 py-2.5 text-left text-[13px] text-tv-down hover:bg-tv-panel-2 sm:py-2"
+                    onClick={() => {
+                      primRef.current?.removeSelected();
+                      setSelectedDrawingId(null);
+                      setContextMenu(null);
+                    }}
+                  >
+                    <Trash size={14} /> Delete drawing
+                  </button>
+                </>
               )}
               <button
                 type="button"
