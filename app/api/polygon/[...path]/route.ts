@@ -124,6 +124,94 @@ function rollupHours(minutes: { t: number; o: number; h: number; l: number; c: n
   return [...buckets.values()].sort((a, b) => a.t - b.t);
 }
 
+
+/**
+ * Two classes of bogus bar come back from the aggregates endpoint for spot FX and
+ * metals, and both produce visibly wrong candles:
+ *
+ *  1. A "day" bar that actually covers only one minute. Spot C:XAUUSD closes at
+ *     22:00 UTC Friday and reopens 22:00 UTC Sunday, so the Sunday session is 60
+ *     minutes long. Returned as a day bar its high-low is ~$15 against a normal
+ *     ~$50, and its volume is ~200x too small. It then sorts after Friday, so the
+ *     chart *reads* as a gap up because open != previous close.
+ *
+ *  2. Day bars whose volume is a notional dollar figure (~$700M) rather than a
+ *     count, mixed in with normal ~200k bars. Charts that scale or display volume
+ *     then show Thursday with 3000x the volume of Wednesday.
+ *
+ * Neither is usable, so drop them and let the chart show the session that exists.
+ */
+function sanitiseAggregates(
+  results: { t: number; o: number; h: number; l: number; c: number; v?: number }[],
+  span: string,
+  mult: number,
+  spot: boolean,
+): { keep: typeof results; dropped: number } {
+  if (!results.length) return { keep: results, dropped: 0 };
+  const spanMs: Record<string, number> = { minute: 60_000, hour: 3_600_000, day: 86_400_000, week: 604_800_000 };
+  const expected = (spanMs[span] ?? 60_000) * mult;
+
+  // 1. Stub bars: a bar that covers a sliver of its nominal window. Judged on
+  //    volume relative to the median, since that is what the API reports honestly
+  //    even when the window is short.
+  const vols = results
+    .map((r) => r.v ?? 0)
+    .filter((v) => v > 0)
+    .sort((a, b) => a - b);
+  const medianVol = vols.length ? vols[Math.floor(vols.length / 2)] : 0;
+  const stubThreshold = medianVol * 0.05; // 5% of a normal bar
+
+  // 2. Notional volumes: values so far above the median they cannot be a count.
+  const notionalThreshold = medianVol * 200;
+
+  const keep: typeof results = [];
+  let dropped = 0;
+
+  for (const r of results) {
+    const v = r.v ?? 0;
+
+    // Structural rule: spot FX and metals do not trade at the weekend. The
+    // Sunday "day" bar is the 60-minute reopen being reported as a full
+    // session, and plotted on its own it reads as a fake gap up on Monday.
+    // Rather than throw that trading away, fold the weekend into the next
+    // weekday bar so Monday opens where the market actually reopened.
+    if (spot) {
+      const dow = new Date(r.t).getUTCDay();
+      if (dow === 0 || dow === 6) {
+        const next = results[results.indexOf(r) + 1];
+        if (next) {
+          const ndow = new Date(next.t).getUTCDay();
+          if (ndow !== 0 && ndow !== 6) {
+            // Widen the following weekday bar to include the weekend session.
+            const merged = results[results.indexOf(next)];
+            merged.o = r.o;
+            merged.h = Math.max(merged.h, r.h);
+            merged.l = Math.min(merged.l, r.l);
+            merged.v = (merged.v ?? 0) + v;
+          }
+        }
+        dropped++;
+        continue;
+      }
+    }
+
+    if (medianVol > 0 && v > 0 && v < stubThreshold) {
+      dropped++;
+      continue;
+    }
+    if (medianVol > 0 && v > notionalThreshold) {
+      dropped++;
+      continue;
+    }
+    if (expected >= 86_400_000 && r.h === r.l) {
+      dropped++;
+      continue;
+    }
+    keep.push(r);
+  }
+  return { keep, dropped };
+}
+
 async function fetchUpstream(path: string, qs: string): Promise<CacheEntry> {
   const search = new URLSearchParams(qs);
   search.delete('_ttl');
@@ -176,6 +264,28 @@ async function fetchUpstream(path: string, qs: string): Promise<CacheEntry> {
         });
       } catch {
         /* not JSON: leave the body alone and let the client see the upstream answer */
+      }
+    }
+    // Clean day/week/month aggregates before they reach the chart.
+    const spanMatch = path.match(/\/range\/(\d+)\/(minute|hour|day|week|month)\//i);
+    if (res.ok && spanMatch && /^(day|week|month)$/i.test(spanMatch[2])) {
+      try {
+        const parsed = JSON.parse(body) as { results?: { t: number; o: number; h: number; l: number; c: number; v?: number }[] };
+        if (parsed.results) {
+          const tickerMatch = path.match(/\/ticker\/([^/]+)\//i);
+          const spot = !!tickerMatch && /^C:/i.test(decodeURIComponent(tickerMatch[1]));
+          const { keep, dropped } = sanitiseAggregates(parsed.results, spanMatch[2], Number(spanMatch[1]) || 1, spot);
+          if (dropped > 0) {
+            body = JSON.stringify({
+              ...parsed,
+              queryCount: keep.length,
+              resultsCount: keep.length,
+              results: keep,
+            });
+          }
+        }
+      } catch {
+        /* leave the body alone if it is not the shape we expect */
       }
     }
     let ttl = ttlSeconds(path, search);

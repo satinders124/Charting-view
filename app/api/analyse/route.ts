@@ -5,12 +5,12 @@
  * the single best candidate, so the answer is "here is the trade" rather than "here are
  * twelve things you might do".
  *
- * Request  { symbols: string[], timeframe?: string, accountSize?: number, riskPct?: number }
+ * Request  { symbols: string[], timeframe?: string }
  * Response { session, scanned, trade | null, runnerUp | null, skipped: [...] }
  */
 import { NextResponse } from 'next/server';
 import { classifySymbol } from '@/lib/symbols';
-import { analyseMarket, positionSize, type Candle, type TradePlan } from '@/lib/marketAnalysis';
+import { analyseMarket, type Candle, type TradePlan } from '@/lib/marketAnalysis';
 import { toDate, fromDate } from '@/lib/timeframes';
 
 export const dynamic = 'force-dynamic';
@@ -28,24 +28,26 @@ function sessionNow(now = new Date()): string {
 }
 
 export async function POST(request: Request) {
-  let body: { symbols?: string[]; timeframe?: string; accountSize?: number; riskPct?: number } = {};
+  let body: { symbols?: string[]; timeframe?: string } = {};
   try {
     body = await request.json();
   } catch {
     /* empty body is fine, defaults below */
   }
 
-  // The validated edge is crypto-only, so the default universe is the liquid crypto majors
-  // plus whatever the user is watching. A wider scan is the only way to find a setup most days.
+  // Scan universe: each asset class contributes instruments its own validated strategy covers.
+  // Gold is included explicitly (best measured profit factor in the app), plus the liquid
+  // crypto majors and the major FX pairs.
   const DEFAULT_UNIVERSE = [
+    'C:XAUUSD',
     'X:BTCUSD', 'X:ETHUSD', 'X:SOLUSD', 'X:XRPUSD', 'X:ADAUSD', 'X:DOGEUSD',
     'X:LINKUSD', 'X:LTCUSD', 'X:AVAXUSD', 'X:DOTUSD', 'X:BCHUSD', 'X:MATICUSD',
+    'C:EURUSD', 'C:GBPUSD', 'C:USDJPY', 'C:AUDUSD', 'C:USDCAD', 'C:USDCHF',
+    'C:NZDUSD', 'C:EURGBP', 'C:EURJPY', 'C:GBPJPY',
   ];
   const supplied = (body.symbols ?? []).filter((s) => typeof s === 'string' && s.length < 24);
   const symbols = [...new Set([...supplied, ...DEFAULT_UNIVERSE])].slice(0, 60);
   const timeframe = body.timeframe ?? '1h';
-  const accountSize = Number(body.accountSize) > 0 ? Number(body.accountSize) : 10_000;
-  const riskPct = Number(body.riskPct) > 0 ? Number(body.riskPct) : 1;
 
   if (!symbols.length) {
     return NextResponse.json({ error: 'No symbols supplied.' }, { status: 400 });
@@ -98,11 +100,14 @@ export async function POST(request: Request) {
     }),
   );
 
-  // Best setup first, then confidence, then the cleaner trend.
-  candidates.sort((a, b) => {
-    const rank = (p: TradePlan) => (p.setup === 'breakout' ? 2 : p.setup === 'pullback' ? 1 : 0);
-    return rank(b.plan) - rank(a.plan) || b.plan.confidence - a.plan.confidence;
-  });
+  // Rank by measured per-trade expectancy of the strategy that fired, then by confidence.
+  // This is why gold wins when it fires: its strategy made 1.55%/trade at a 1.88 profit
+  // factor, against crypto's 4.57%/trade at 1.43 — and FX's thin +0.25% at 1.12.
+  const edgeOf = (p: TradePlan) => {
+    if (!p.trackRecord) return 0;
+    return p.trackRecord.perTradePct * p.trackRecord.profitFactor;
+  };
+  candidates.sort((a, b) => edgeOf(b.plan) - edgeOf(a.plan) || b.plan.confidence - a.plan.confidence);
 
   const MIN_CONFIDENCE = 55;
   const viable = candidates.filter((c) => c.plan.confidence >= MIN_CONFIDENCE);
@@ -129,14 +134,11 @@ export async function POST(request: Request) {
     });
   }
 
-  const sized = {
-    ...best.plan,
-    positionSize: positionSize(accountSize, riskPct, best.plan.entry!, best.plan.stop!),
-    accountSize,
-    riskPct,
-    riskAmount: accountSize * (riskPct / 100),
-    potentialProfit: Math.abs(best.plan.takeProfit! - best.plan.entry!) * positionSize(accountSize, riskPct, best.plan.entry!, best.plan.stop!),
-  };
+  // Sizing is the trader's business. The card reports the trade in price terms and R so it
+  // is useful without asking anyone for their account balance.
+  const stopPct = Math.abs(best.plan.entry! - best.plan.stop!) / best.plan.entry! * 100;
+  const targetPct = Math.abs(best.plan.takeProfit! - best.plan.entry!) / best.plan.entry! * 100;
+  const sized = { ...best.plan, stopPct, targetPct };
 
   return NextResponse.json({
     session: sessionNow(),

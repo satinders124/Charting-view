@@ -1,6 +1,6 @@
 'use client';
 
-import { useCallback, useEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent, type ReactNode, type RefObject, type TouchEvent as ReactTouchEvent } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent, type ReactNode, type RefObject, type PointerEvent as ReactPointerEvent, type TouchEvent as ReactTouchEvent } from 'react';
 import {
   AreaSeries,
   BarSeries,
@@ -25,8 +25,10 @@ import {
   type UTCTimestamp,
   TickMarkType,
 } from 'lightweight-charts';
-import { Check, ChevronRight, LoaderCircle, RefreshCw, RotateCcw, Settings2, TriangleExclamationPoint, X } from 'lucide-react';
+import { Check, ChevronRight, LoaderCircle, RefreshCw, RotateCcw, Settings2, Trash, TriangleExclamationPoint, X } from 'lucide-react';
 import { useAggregates } from '@/lib/useAggregates';
+import { useDrawingInput, type DrawingInputHandlers } from '@/lib/useDrawingInput';
+import DrawingSettings from './DrawingSettings';
 import { polygonFetch } from '@/lib/polygonFetch';
 import { ASSET_CLASS_COLORS, displaySymbol, pricePrecisionFor } from '@/lib/symbols';
 import { formatChange, formatPct, formatPrice, formatVolume } from '@/lib/format';
@@ -622,6 +624,10 @@ export default function ChartPane({ pane, active, registerController, unregister
   }, []);
   const resetTimeScale = useCallback(() => chartRef.current?.timeScale().fitContent(), []);
   const [contextMenu, setContextMenu] = useState<{ x: number; y: number; kind: 'chart' | 'axis' } | null>(null);
+  /** Which drawing is currently selected, so it can be deleted without a keyboard. */
+  const [selectedDrawingId, setSelectedDrawingId] = useState<string | null>(null);
+  /** The drawing whose settings dialog is open. */
+  const [settingsFor, setSettingsFor] = useState<string | null>(null);
   const [submenu, setSubmenu] = useState<'timezone' | 'session' | null>(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const axisTouchTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -702,7 +708,7 @@ export default function ChartPane({ pane, active, registerController, unregister
         saveDrawings(p.symbol, drawings);
         updatePaneRef.current(p.id, { drawings, undoStack: [...p.undoStack.slice(-49), p.drawings] });
       },
-      onSelect: () => undefined,
+      onSelect: (id) => setSelectedDrawingId(id),
       onToolFinished: () => setToolRef.current('cursor'),
     };
 
@@ -938,53 +944,107 @@ export default function ChartPane({ pane, active, registerController, unregister
   }, [pane.drawings]);
 
   // 6) DOM mouse events → drawing primitive (v5 primitives only get cursor styling from the chart).
-  const panePoint = useCallback(
-    (clientX: number, clientY: number): { x: number; y: number; inside: boolean } | null => {
-      const el = containerRef.current;
-      if (!el) return null;
-      // The first canvas inside the chart container is the main price pane.
-      const canvas = el.querySelector('canvas');
-      const rect = (canvas ?? el).getBoundingClientRect();
-      if (!rect.width || !rect.height) return null;
-      const x = clientX - rect.left;
-      const y = clientY - rect.top;
-      return { x, y, inside: x >= 0 && y >= 0 && x <= rect.width && y <= rect.height };
+  // Drawing input: pointer events so mouse, finger and stylus all behave the same.
+  // Handlers live in a ref so the hook keeps stable identities across re-renders.
+  const drawingHandlersRef = useRef<DrawingInputHandlers | null>(null);
+  drawingHandlersRef.current = {
+    isReady: () => {
+      const prim = primRef.current;
+      return !!prim && prim.isReady();
     },
-    [],
+    isInteracting: () => primRef.current?.isInteracting() ?? false,
+    pointerDown: (x, y, pointerType) => {
+      const prim = primRef.current;
+      if (!prim || !prim.isReady()) return false;
+      return prim.onMouseDown(x, y, pointerType === 'mouse' ? 'mouse' : pointerType === 'pen' ? 'pen' : 'touch');
+    },
+    pointerMove: (x, y, inside) => primRef.current?.onMouseMove(x, y, inside),
+    pointerUp: (x, y, inside) => primRef.current?.onMouseUp(x, y, inside),
+    pointerHover: (x, y, inside) => {
+      const prim = primRef.current;
+      if (prim && prim.isReady()) prim.onMouseMove(x, y, inside);
+    },
+  };
+
+  const drawingInput = useDrawingInput(containerRef, drawingHandlersRef);
+
+  /** Clear every drawing on this chart (used by the touch chart menu). */
+  const clearAllDrawings = useCallback(() => {
+    primRef.current?.clear();
+    setSelectedDrawingId(null);
+  }, []);
+
+  /**
+   * Long-press opens the chart menu on touch. A phone has no right-click, so the
+   * price/time-scale options were keyboard-and-mouse only. 500ms is short enough
+   * to feel deliberate and long enough not to fire during a normal pan.
+   */
+  const longPressTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const longPressOrigin = useRef<{ x: number; y: number } | null>(null);
+
+  /**
+   * Double-tap (touch) or double-click (mouse) on a drawing opens its settings,
+   * matching TradingView. Detect it here rather than with onDoubleClick because
+   * touch browsers synthesise click inconsistently after a tap gesture.
+   */
+  const lastTap = useRef<{ t: number; x: number; y: number } | null>(null);
+  const handleDoubleTap = useCallback(
+    (e: ReactPointerEvent<HTMLDivElement>) => {
+      const now = Date.now();
+      const prev = lastTap.current;
+      lastTap.current = { t: now, x: e.clientX, y: e.clientY };
+      if (!prev || now - prev.t > 320) return;
+      if (Math.hypot(e.clientX - prev.x, e.clientY - prev.y) > 24) return;
+      if (tool !== 'cursor') return;
+      const id = primRef.current?.getSelectedId();
+      if (id) {
+        setSettingsFor(id);
+        lastTap.current = null;
+      }
+    },
+    [tool],
   );
 
-  useEffect(() => {
-    const onMove = (e: MouseEvent) => {
-      const prim = primRef.current;
-      if (!prim || !prim.isReady()) return;
-      const pt = panePoint(e.clientX, e.clientY);
-      if (!pt) return;
-      if (!pt.inside && !prim.isInteracting()) return;
-      prim.onMouseMove(pt.x, pt.y, pt.inside);
-    };
-    const onUp = (e: MouseEvent) => {
-      const prim = primRef.current;
-      if (!prim || !prim.isReady()) return;
-      const pt = panePoint(e.clientX, e.clientY);
-      if (!pt) return;
-      prim.onMouseUp(pt.x, pt.y, pt.inside);
-    };
-    window.addEventListener('mousemove', onMove);
-    window.addEventListener('mouseup', onUp);
-    return () => {
-      window.removeEventListener('mousemove', onMove);
-      window.removeEventListener('mouseup', onUp);
-    };
-  }, [panePoint]);
+  const clearLongPress = useCallback(() => {
+    if (longPressTimer.current) clearTimeout(longPressTimer.current);
+    longPressTimer.current = null;
+    longPressOrigin.current = null;
+  }, []);
 
-  const handlePaneMouseDown = (e: ReactMouseEvent<HTMLDivElement>) => {
-    if (e.button !== 0) return;
-    const prim = primRef.current;
-    if (!prim || !prim.isReady()) return;
-    const pt = panePoint(e.clientX, e.clientY);
-    if (!pt || !pt.inside) return;
-    if (prim.onMouseDown(pt.x, pt.y)) e.preventDefault();
-  };
+  const handleLongPressStart = useCallback(
+    (e: ReactPointerEvent<HTMLDivElement>) => {
+      if (e.pointerType === 'mouse') return;
+      if (tool !== 'cursor') return;
+      const el = e.currentTarget;
+      const rect = el.getBoundingClientRect();
+      longPressOrigin.current = { x: e.clientX, y: e.clientY };
+      clearTimeout(longPressTimer.current ?? undefined);
+      longPressTimer.current = setTimeout(() => {
+        const canvas = el.querySelector('canvas');
+        const crect = (canvas ?? el).getBoundingClientRect();
+        const c = el.querySelector('canvas');
+        const x = (longPressOrigin.current?.x ?? 0) - crect.left;
+        const y = (longPressOrigin.current?.y ?? 0) - crect.top;
+        setActivePane(pane.id);
+        setSubmenu(null);
+        setContextMenu({
+          x: Math.max(0, x),
+          y: Math.max(0, y),
+          kind: y >= (c?.clientHeight ?? rect.height) - 34 && x < (c?.clientWidth ?? rect.width) - 56 ? 'axis' : 'chart',
+        });
+        longPressTimer.current = null;
+      }, 500);
+    },
+    [pane.id, setActivePane, tool],
+  );
+
+  const handleLongPressMove = useCallback((e: ReactPointerEvent<HTMLDivElement>) => {
+    const o = longPressOrigin.current;
+    if (!o) return;
+    if (Math.hypot(e.clientX - o.x, e.clientY - o.y) > 10) clearLongPress();
+  }, [clearLongPress]);
+
+  useEffect(() => () => clearLongPress(), [clearLongPress]);
 
   // ---- render -----------------------------------------------------------------
 
@@ -1069,39 +1129,124 @@ export default function ChartPane({ pane, active, registerController, unregister
         setContextMenu({ x, y, kind: onTimeAxis ? 'axis' : 'chart' });
       }}
     >
-      <div ref={containerRef} className="absolute inset-0" onMouseDown={handlePaneMouseDown} />
+      <div
+        ref={containerRef}
+        className="absolute inset-0"
+        style={{ touchAction: tool === 'cursor' ? undefined : 'none' }}
+        onPointerDown={(e) => {
+          handleLongPressStart(e);
+          handleDoubleTap(e);
+          drawingInput.onPointerDown(e);
+        }}
+        onPointerMove={(e) => {
+          handleLongPressMove(e);
+          drawingInput.onPointerMove(e);
+        }}
+        onPointerUp={(e) => {
+          clearLongPress();
+          drawingInput.onPointerUp(e);
+        }}
+        onPointerCancel={(e) => {
+          clearLongPress();
+          drawingInput.onPointerCancel(e);
+        }}
+      />
       <BarCountdown containerRef={containerRef} seriesRef={seriesRef} candles={candles} timeframe={pane.timeframe} assetClass={pane.assetClass} symbol={pane.symbol} />
       {sessionMarkers.map((x, i) => (
         <div key={`session-marker-${i}-${Math.round(x)}`} aria-hidden="true" className="pointer-events-none absolute top-0 bottom-6 z-[4] border-l border-dashed border-tv-muted/60" style={{ left: x }} />
       ))}
+      {settingsFor && (() => {
+        const target = pane.drawings.find((d) => d.id === settingsFor);
+        if (!target) return null;
+        return (
+          <DrawingSettings
+            drawing={target}
+            onClose={() => setSettingsFor(null)}
+            onSave={(next) => {
+              primRef.current?.updateDrawing(next);
+              setSettingsFor(null);
+            }}
+            onDelete={() => {
+              primRef.current?.select(target.id);
+              primRef.current?.removeSelected();
+              setSettingsFor(null);
+            }}
+          />
+        );
+      })()}
       {contextMenu && (
         <div
           role="menu"
-          className="absolute z-50 min-w-56 rounded-md border border-tv-border bg-tv-panel py-1 shadow-xl"
+          className="fixed z-50 w-56 rounded-md border border-tv-border bg-tv-panel py-1 shadow-xl"
           style={{
-            position: contextMenu.kind === 'axis' ? 'fixed' : 'absolute',
-            left: contextMenu.kind === 'axis'
-              ? Math.max(8, Math.min((containerRef.current?.getBoundingClientRect().left ?? 0) + contextMenu.x, (typeof window === 'undefined' ? 300 : window.innerWidth) - 232))
-              : Math.max(8, Math.min(contextMenu.x, (containerRef.current?.clientWidth ?? 300) - (submenu ? 430 : 232))),
-            top: contextMenu.kind === 'axis'
-              ? Math.max(8, Math.min((containerRef.current?.getBoundingClientRect().top ?? 0) + contextMenu.y - 220, (typeof window === 'undefined' ? 200 : window.innerHeight) - 250))
-              : Math.max(8, Math.min(contextMenu.y, (containerRef.current?.clientHeight ?? 200) - 48)),
+            /* Fixed positioning plus a clamp against the real viewport keeps the menu
+               inside the screen on a phone, where the chart pane is only ~160px wide. */
+            left: Math.max(8, Math.min(
+              (containerRef.current?.getBoundingClientRect().left ?? 0) + contextMenu.x,
+              (typeof window === 'undefined' ? 300 : window.innerWidth) - 8 - 224,
+            )),
+            top: Math.max(8, Math.min(
+              (containerRef.current?.getBoundingClientRect().top ?? 0) + contextMenu.y,
+              (typeof window === 'undefined' ? 400 : window.innerHeight) - 8 - 190,
+            )),
           }}
           onMouseDown={(e) => e.stopPropagation()}
           onClick={(e) => e.stopPropagation()}
         >
           {contextMenu.kind === 'chart' ? (
-            <button
-              type="button"
-              role="menuitem"
-              className="flex w-full items-center gap-2 px-3 py-2 text-left text-[13px] text-tv-text hover:bg-tv-panel-2"
-              onClick={() => {
-                resetView();
-                setContextMenu(null);
-              }}
-            >
-              <RotateCcw size={14} className="text-tv-muted" /> Reset chart view
-            </button>
+            <>
+              {selectedDrawingId && (
+                <>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    className="flex w-full items-center gap-2 px-3 py-2.5 text-left text-[13px] text-tv-text hover:bg-tv-panel-2 sm:py-2"
+                    onClick={() => {
+                      setSettingsFor(selectedDrawingId);
+                      setContextMenu(null);
+                    }}
+                  >
+                    <Settings2 size={14} className="text-tv-muted" /> Drawing settings
+                  </button>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    className="flex w-full items-center gap-2 px-3 py-2.5 text-left text-[13px] text-tv-down hover:bg-tv-panel-2 sm:py-2"
+                    onClick={() => {
+                      primRef.current?.removeSelected();
+                      setSelectedDrawingId(null);
+                      setContextMenu(null);
+                    }}
+                  >
+                    <Trash size={14} /> Delete drawing
+                  </button>
+                </>
+              )}
+              <button
+                type="button"
+                role="menuitem"
+                className="flex w-full items-center gap-2 px-3 py-2.5 text-left text-[13px] text-tv-text hover:bg-tv-panel-2 sm:py-2"
+                onClick={() => {
+                  resetView();
+                  setContextMenu(null);
+                }}
+              >
+                <RotateCcw size={14} className="text-tv-muted" /> Reset chart view
+              </button>
+              {pane.drawings.length > 0 && (
+                <button
+                  type="button"
+                  role="menuitem"
+                  className="flex w-full items-center gap-2 px-3 py-2.5 text-left text-[13px] text-tv-text hover:bg-tv-panel-2 sm:py-2"
+                  onClick={() => {
+                    setContextMenu(null);
+                    clearAllDrawings();
+                  }}
+                >
+                  <Trash size={14} className="text-tv-muted" /> Remove all drawings ({pane.drawings.length})
+                </button>
+              )}
+            </>
           ) : (
             <>
               <button

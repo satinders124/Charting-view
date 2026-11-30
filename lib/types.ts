@@ -51,11 +51,42 @@ export interface DrawingPoint {
   price: number;
 }
 
+/**
+ * Per-drawing appearance, mirroring the parts of TradingView's drawing settings
+ * dialog that actually change what you see. Everything is optional so drawings
+ * saved before this existed still load and render with the defaults.
+ */
+export type LineStyleName = 'solid' | 'dashed' | 'dotted';
+export type ExtendMode = 'none' | 'left' | 'right' | 'both';
+export type TextAlign = 'left' | 'center' | 'right';
+
+export interface DrawingStyle {
+  color?: string;
+  /** Stroke width in px. */
+  width?: number;
+  lineStyle?: LineStyleName;
+  /** Horizontal lines and rectangles can stretch past their anchors. */
+  extend?: ExtendMode;
+  /** Used by the rectangle's middle line. */
+  middleLine?: { show?: boolean; color?: string; style?: LineStyleName };
+  background?: { show?: boolean; color?: string; opacity?: number };
+  text?: {
+    show?: boolean;
+    content?: string;
+    color?: string;
+    size?: number;
+    align?: TextAlign;
+  };
+  /** Show the price scale label for horizontal lines and rect edges. */
+  priceLabel?: boolean;
+}
+
 export interface Drawing {
   id: string;
   kind: DrawingKind;
   points: DrawingPoint[];
   color: string;
+  style?: DrawingStyle;
 }
 
 export interface PaneState {

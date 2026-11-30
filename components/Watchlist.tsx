@@ -1,6 +1,6 @@
 'use client';
 
-import { useState, type ReactNode } from 'react';
+import { useEffect, useState, type ReactNode } from 'react';
 import { ChevronLeft, ChevronRight, Plus, X } from 'lucide-react';
 import { useTerminal } from './terminal-store';
 import { useQuotes } from '@/lib/useQuotes';
@@ -22,7 +22,15 @@ function IconBtn({ title, onClick, children }: { title: string; onClick: () => v
 
 export default function Watchlist() {
   const { watchlist, removeFromWatchlist, openSearch, setSymbolForPane, activePaneId, activePane } = useTerminal();
+  // A 240px panel on a 390px phone leaves no room for the chart, so start collapsed there.
   const [collapsed, setCollapsed] = useState(false);
+  useEffect(() => {
+    const mq = window.matchMedia('(max-width: 1023px)');
+    if (mq.matches) setCollapsed(true);
+    const onChange = (e: MediaQueryListEvent) => setCollapsed(e.matches);
+    mq.addEventListener('change', onChange);
+    return () => mq.removeEventListener('change', onChange);
+  }, []);
   const [hovered, setHovered] = useState<string | null>(null);
   const quotes = useQuotes(watchlist);
 
@@ -37,7 +45,7 @@ export default function Watchlist() {
   }
 
   return (
-    <aside className="flex w-60 shrink-0 flex-col border-r border-tv-border bg-tv-panel">
+    <aside className="flex w-60 shrink-0 flex-col border-r border-tv-border bg-tv-panel max-lg:hidden">
       <div className="flex h-9 shrink-0 items-center justify-between border-b border-tv-border pl-3 pr-1.5">
         <span className="text-[11px] font-semibold uppercase tracking-wide text-tv-muted">Watchlist</span>
         <div className="flex items-center">

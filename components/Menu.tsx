@@ -18,7 +18,7 @@ export function Menu({ trigger, children, align = 'left', className = '' }: Menu
 
   useEffect(() => {
     if (!open) return;
-    const onPointerDown = (e: MouseEvent) => {
+    const onPointerDown = (e: PointerEvent) => {
       if (ref.current && !ref.current.contains(e.target as Node)) setOpen(false);
     };
     const onKey = (e: KeyboardEvent) => {
@@ -27,10 +27,10 @@ export function Menu({ trigger, children, align = 'left', className = '' }: Menu
         setOpen(false);
       }
     };
-    document.addEventListener('mousedown', onPointerDown);
+    document.addEventListener('pointerdown', onPointerDown);
     document.addEventListener('keydown', onKey, true);
     return () => {
-      document.removeEventListener('mousedown', onPointerDown);
+      document.removeEventListener('pointerdown', onPointerDown);
       document.removeEventListener('keydown', onKey, true);
     };
   }, [open]);
@@ -60,23 +60,32 @@ interface MenuItemProps {
   checked?: boolean;
   active?: boolean;
   danger?: boolean;
+  disabled?: boolean;
   onClick?: () => void;
   keepOpen?: boolean;
 }
 
-export function MenuItem({ icon, label, hint, checked, active, danger, onClick, keepOpen }: MenuItemProps) {
+export function MenuItem({ icon, label, hint, checked, active, danger, disabled, onClick, keepOpen }: MenuItemProps) {
   const { close } = useContext(MenuContext);
   return (
     <button
       type="button"
+      disabled={disabled}
       onClick={(e) => {
         e.stopPropagation();
+        if (disabled) return;
         onClick?.();
         if (!keepOpen) close();
       }}
-      className={`flex w-full items-center gap-2.5 px-3 py-1.5 text-left text-[13px] hover:bg-tv-panel-2 ${
-        danger ? 'text-tv-down' : active ? 'text-white' : 'text-tv-text'
-      } ${active ? 'bg-tv-panel-2/60' : ''}`}
+      className={`flex w-full items-center gap-2.5 px-3 py-2.5 text-left text-[13px] sm:py-1.5 ${
+        disabled
+          ? 'cursor-not-allowed text-tv-muted/50'
+          : danger
+            ? 'text-tv-down hover:bg-tv-panel-2'
+            : active
+              ? 'bg-tv-panel-2/60 text-white hover:bg-tv-panel-2'
+              : 'text-tv-text hover:bg-tv-panel-2'
+      }`}
     >
       <span className="flex w-4 shrink-0 justify-center text-tv-muted">{icon}</span>
       <span className="flex-1 truncate">{label}</span>

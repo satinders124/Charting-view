@@ -9,6 +9,8 @@ interface Trade {
   timeframe: string;
   direction: 'long' | 'short';
   setup: string;
+  strategyName: string | null;
+  trackRecord: { trades: number; winRate: number; perTradePct: number; profitFactor: number; span: string; note: string } | null;
   reasons: string[];
   entry: number;
   stop: number;
@@ -18,9 +20,8 @@ interface Trade {
   confidence: number;
   regime: string;
   notes: string[];
-  positionSize: number;
-  riskAmount: number;
-  potentialProfit: number;
+  stopPct: number;
+  targetPct: number;
   context: {
     price: number;
     atrPct: number;
@@ -56,8 +57,7 @@ export function AnalysePanel({
   const [state, setState] = useState<'idle' | 'loading' | 'done' | 'error'>('idle');
   const [result, setResult] = useState<Result | null>(null);
   const [error, setError] = useState('');
-  const [accountSize, setAccountSize] = useState(10_000);
-  const [riskPct, setRiskPct] = useState(1);
+
 
   const run = async () => {
     setState('loading');
@@ -66,7 +66,7 @@ export function AnalysePanel({
       const res = await fetch('/api/analyse', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ symbols, timeframe, accountSize, riskPct }),
+        body: JSON.stringify({ symbols, timeframe }),
       });
       if (!res.ok) throw new Error(`Analyser returned ${res.status}`);
       setResult((await res.json()) as Result);
@@ -96,39 +96,21 @@ export function AnalysePanel({
           </button>
         </div>
 
-        {/* inputs */}
-        <div className="flex flex-wrap items-center gap-4 border-b border-tv-border px-4 py-3 text-[13px]">
-          <label className="flex items-center gap-2 text-tv-muted">
-            Account
-            <input
-              type="number"
-              value={accountSize}
-              onChange={(e) => setAccountSize(Number(e.target.value))}
-              className="w-24 rounded border border-tv-border bg-tv-bg px-2 py-1 text-right text-white outline-none focus:border-tv-accent"
-            />
-          </label>
-          <label className="flex items-center gap-2 text-tv-muted">
-            Risk
-            <input
-              type="number"
-              value={riskPct}
-              step={0.25}
-              onChange={(e) => setRiskPct(Number(e.target.value))}
-              className="w-16 rounded border border-tv-border bg-tv-bg px-2 py-1 text-right text-white outline-none focus:border-tv-accent"
-            />
-            %
-          </label>
-          <span className="text-tv-muted">
-            {symbols.length} symbols · {timeframe}
-          </span>
-          <button
-            onClick={run}
-            disabled={state === 'loading'}
-            className="ml-auto flex items-center gap-2 rounded bg-tv-accent px-4 py-1.5 font-medium text-white hover:brightness-110 disabled:opacity-60"
-          >
-            {state === 'loading' ? <Loader2 size={15} className="animate-spin" /> : <Sparkles size={15} />}
-            {state === 'loading' ? 'Analysing…' : 'Run analysis'}
-          </button>
+        {/* one button. sizing is the trader's business, not ours. */}
+        <div className="border-b border-tv-border px-4 py-3 text-[13px]">
+          <div className="flex flex-wrap items-center gap-3">
+            <button
+              onClick={run}
+              disabled={state === 'loading'}
+              className="flex items-center gap-2 rounded bg-tv-accent px-4 py-1.5 font-medium text-white hover:brightness-110 disabled:opacity-60"
+            >
+              {state === 'loading' ? <Loader2 size={15} className="animate-spin" /> : <Sparkles size={15} />}
+              {state === 'loading' ? 'Analysing…' : 'Run analysis'}
+            </button>
+            <span className="text-tv-muted">
+              {symbols.length} symbols · {timeframe}
+            </span>
+          </div>
         </div>
 
         {/* body */}
@@ -179,7 +161,7 @@ export function AnalysePanel({
                       {t.direction === 'long' ? 'BUY' : 'SELL'} {displaySymbol(t.symbol)}
                     </div>
                     <div className="text-[12px] text-tv-muted">
-                      {t.setup} · {t.regime} · {t.timeframe}
+                      {t.strategyName ?? t.setup} · {t.timeframe}
                     </div>
                   </div>
                 </div>
@@ -203,21 +185,32 @@ export function AnalysePanel({
                 ))}
               </div>
 
-              {/* sizing */}
+              {/* distance to stop and target — no dollar amounts */}
               <div className="grid grid-cols-3 gap-2 text-[13px]">
                 <div className="rounded border border-tv-border px-3 py-2">
-                  <div className="text-[11px] text-tv-muted">Position size</div>
-                  <div className="font-medium">{t.positionSize.toFixed(2)} units</div>
+                  <div className="text-[11px] text-tv-muted">Risk distance</div>
+                  <div className="font-medium text-red-400">−{t.stopPct.toFixed(2)}%</div>
                 </div>
                 <div className="rounded border border-tv-border px-3 py-2">
-                  <div className="text-[11px] text-tv-muted">Risk</div>
-                  <div className="font-medium text-red-400">{t.riskAmount.toFixed(2)}</div>
+                  <div className="text-[11px] text-tv-muted">Target distance</div>
+                  <div className="font-medium text-emerald-400">+{t.targetPct.toFixed(2)}%</div>
                 </div>
                 <div className="rounded border border-tv-border px-3 py-2">
-                  <div className="text-[11px] text-tv-muted">Target profit ({t.rewardRisk}R)</div>
-                  <div className="font-medium text-emerald-400">{t.potentialProfit.toFixed(2)}</div>
+                  <div className="text-[11px] text-tv-muted">Reward : risk</div>
+                  <div className="font-medium">{t.rewardRisk} : 1</div>
                 </div>
               </div>
+
+              {/* what this strategy has actually done */}
+              {t.trackRecord && (
+                <div className="flex flex-wrap items-center gap-x-4 gap-y-1 rounded border border-tv-border bg-tv-bg px-3 py-2 text-[12px]">
+                  <span className="text-tv-muted">Measured over {t.trackRecord.trades.toLocaleString()} trades:</span>
+                  <span><span className="text-tv-muted">win </span><span className="font-medium">{t.trackRecord.winRate}%</span></span>
+                  <span><span className="text-tv-muted">per trade </span><span className={`font-medium ${t.trackRecord.perTradePct > 0 ? 'text-emerald-400' : 'text-red-400'}`}>{t.trackRecord.perTradePct > 0 ? '+' : ''}{t.trackRecord.perTradePct}%</span></span>
+                  <span><span className="text-tv-muted">profit factor </span><span className="font-medium">{t.trackRecord.profitFactor}</span></span>
+                  <span className="text-[11px] text-tv-muted/70">{t.trackRecord.span}</span>
+                </div>
+              )}
 
               {/* reasoning */}
               <div>
@@ -265,9 +258,8 @@ export function AnalysePanel({
               )}
 
               <p className="border-t border-tv-border pt-3 text-[11px] leading-relaxed text-tv-muted/80">
-                Generated by a rules-based engine, not a prediction. The setup this comes from won
-                about 43% of its trades in testing — most signals lose money, and the winners pay for
-                them. Position size is what keeps you in the game.
+                Generated by a rules-based engine, not a prediction. {t.trackRecord?.note}
+                {' '}Most signals lose; the winners pay for them.
               </p>
             </div>
           )}
