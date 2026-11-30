@@ -1,0 +1,22 @@
+{
+  "$schema": "./node_modules/wrangler/config-schema.json",
+  // Cloudflare Workers config for the OpenNext adapter (@opennextjs/cloudflare).
+  // Build:  npx opennextjs-cloudflare build   → runs `next build` and emits .open-next/
+  // Deploy: npx wrangler deploy               → uploads .open-next/worker.js + assets
+  "name": "charting-view",
+  // Custom entry: wraps .open-next/worker.js and adds the /api/stream WebSocket relay (see worker.mjs).
+  "main": "worker.mjs",
+  "compatibility_date": "2026-11-30",
+  "compatibility_flags": ["nodejs_compat", "global_fetch_strictly_public"],
+  "assets": {
+    "directory": ".open-next/assets",
+    "binding": "ASSETS"
+  },
+  "observability": {
+    "enabled": true
+  }
+  // Runtime secrets (set once in the dashboard under Worker → Settings → Variables and Secrets,
+  // or with `npx wrangler secret put <NAME>`):
+  //   POLYGON_API_KEY        your Polygon / Massive key
+  //   POLYGON_RATE_LIMITS    e.g. forex:0,crypto:0   (0 = unlimited)
+}
