@@ -42,10 +42,11 @@ export function serveDemoQuery(path: string, search: URLSearchParams): DemoRespo
     const ticker = decodeURIComponent(tickerRaw).toUpperCase();
     if (!demoSupportsTicker(ticker)) return notFound(`Unknown ticker ${ticker}.`);
     const limit = Number(search.get('limit')) || 50_000;
-    return json(
-      200,
-      demoAggregates(ticker, Number(mult) || 1, timespan.toLowerCase(), decodeURIComponent(from), decodeURIComponent(to), limit),
+    const body = demoAggregates(
+      ticker, Number(mult) || 1, timespan.toLowerCase(), decodeURIComponent(from), decodeURIComponent(to), limit,
     );
+    // Polygon rejects an unsupported timespan with 403 instead of inventing bars.
+    return body ? json(200, body) : json(403, { status: 'ERROR', error: `Unsupported timespan: ${timespan}.`, resultsCount: 0, results: [] });
   }
 
   // v3/reference/tickers (search)
