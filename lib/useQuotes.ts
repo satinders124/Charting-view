@@ -214,8 +214,12 @@ export function useQuotes(symbols: string[]): Record<string, Quote> {
       }
       const cls = classForAsset(ac);
       const limit = limits[cls];
-      // Unlimited classes never contend with the throttled ones, so they need no background priority.
-      const background = !isUnlimited(limit);
+      // Watchlist quotes are background work on every plan. Priority is a *client channel*
+      // decision, not an upstream-meter one: `polygonFetch` reserves slots for foreground work
+      // (charts, search) and lets background work occupy only BACKGROUND_SLOTS. Deriving this
+      // from the asset class meter meant an unlimited (paid) crypto/forex class was queued as
+      // foreground, so quote polling competed 1:1 with chart loads and symbol search.
+      const background = true;
       // Never enqueue more requests in one pass than the plan permits per minute. Rotate the batch
       // so a long watchlist gets serviced fairly instead of repeatedly timing out at the tail.
       const batchSize = isUnlimited(limit) ? syms.length : Math.max(1, Math.min(syms.length, Math.floor(limit)));

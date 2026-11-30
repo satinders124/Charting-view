@@ -412,11 +412,14 @@ function secondBars(ticker: string, from: number, to: number): DemoBar[] {
     const p = demoPriceAt(ticker, t);
     const next = demoPriceAt(ticker, t + 1);
     const spread = Math.abs(next - p);
+    // demoPriceAt rounds, but the +/- half-spread wick reintroduces float noise
+    // (348.17499999999995). Quote every price at the instrument's precision.
+    const anchor = latestClose(ticker);
     out.push({
       t,
       o: p,
-      h: Math.max(p, next) + spread * 0.5,
-      l: Math.min(p, next) - spread * 0.5,
+      h: round(Math.max(p, next) + spread * 0.5, anchor),
+      l: round(Math.min(p, next) - spread * 0.5, anchor),
       c: next,
       v: 0,
     });
@@ -488,10 +491,15 @@ export function demoAggregates(
   fromRaw: string,
   toRaw: string,
   limit = 50_000,
-): DemoAggsResponse {
+): DemoAggsResponse | null {
   const from = parseInstant(fromRaw) ?? 0;
   const to = parseInstant(toRaw) ?? Math.floor(Date.now() / 1000);
-  const unit = TIMESPAN_SECONDS[timespan] ?? 60;
+  // Never scan more history than the caller will receive: '.../1/day/1970/now?limit=5' used to
+  // build 22 years of sessions before throwing almost all of them away.
+  const wanted = Number.isFinite(limit) && limit > 0 ? Math.min(limit, 50_000) : 50_000;
+  // Unknown timespan: Polygon rejects it, so don't quietly answer with 1-minute bars.
+  if (!(timespan in TIMESPAN_SECONDS)) return null;
+  const unit = TIMESPAN_SECONDS[timespan];
   const series = dailySeries(ticker);
   const ac = series.ac;
 
@@ -513,7 +521,13 @@ export function demoAggregates(
   } else {
     // Intraday: generate the requested resolution inside each session of the range.
     const barSec = unit * Math.max(1, multiplier);
-    const days = series.bars.filter((b) => b.t + DAY > from && b.t <= to);
+    // Scan only the sessions that can contribute to the (limit-capped) result: sessions are
+    // generated newest-first off the tail, so a small limit never touches old history.
+    const perSession = Math.max(1, Math.ceil((24 * 3_600) / barSec));
+    const maxSessions = Math.min(series.bars.length, Math.ceil(wanted / perSession) + 2);
+    const days = series.bars
+      .filter((b) => b.t + DAY > from && b.t <= to)
+      .slice(-maxSessions);
     const collected: DemoBar[] = [];
     for (const day of days) {
       const prev = sessionFor(ac, day.t);
@@ -527,10 +541,12 @@ export function demoAggregates(
     bars = multiplier === 1 ? collected : aggregate(rebase(collected, unit), unit * multiplier);
   }
 
-  bars = bars.filter((b) => b.t >= from - (unit >= DAY ? 8 * DAY : unit) && b.t <= to);
+  // Weekly/monthly grouping needs a run-up, but the *response* must not leak it: a 365-day request
+  // used to return 373 daily bars because the generation slack (8 days) was never trimmed.
+  bars = bars.filter((b) => b.t >= from - (unit >= DAY ? 0 : unit) && b.t <= to);
   bars.sort((a, b) => a.t - b.t);
 
-  const capped = bars.length > limit ? bars.slice(bars.length - limit) : bars;
+  const capped = bars.length > wanted ? bars.slice(bars.length - wanted) : bars;
   return {
     ticker,
     queryCount: capped.length,
