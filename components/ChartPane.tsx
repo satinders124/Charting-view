@@ -31,7 +31,7 @@ import { polygonFetch } from '@/lib/polygonFetch';
 import { ASSET_CLASS_COLORS, displaySymbol, pricePrecisionFor } from '@/lib/symbols';
 import { formatChange, formatPct, formatPrice, formatVolume } from '@/lib/format';
 import { drawingToolDef } from '@/lib/drawings';
-import { barCloseTime, formatCountdown, marketStatus, tfSeconds } from '@/lib/timeframes';
+import { barCloseTime, brisbaneGold4hBucketStart, formatCountdown, marketStatus, tfSeconds } from '@/lib/timeframes';
 import { atr, bollinger, ema, indicatorDef, macd, rsi, sma, vwap, type Series } from '@/lib/indicators';
 import type { Candle, ChartTimeZone, ChartType, IndicatorId, PaneState, Timeframe } from '@/lib/types';
 import { saveDrawings, useTerminal } from './terminal-store';
@@ -232,10 +232,21 @@ interface SessionBoundary {
   after: Time;
 }
 
-function sessionBoundaries(candles: Candle[], timeframe: Timeframe, enabled: boolean): SessionBoundary[] {
+function sessionBoundaries(candles: Candle[], timeframe: Timeframe, enabled: boolean, symbol: string): SessionBoundary[] {
   const step = tfSeconds(timeframe);
   if (!enabled || step >= 86_400 || candles.length < 2) return [];
   const boundaries: SessionBoundary[] = [];
+  if (symbol === 'C:XAUUSD' && timeframe === '4h') {
+    // A 09:00 Brisbane open is 23:00 UTC. Draw the line at the boundary immediately before that bar.
+    for (let i = 1; i < candles.length && boundaries.length < 1_000; i++) {
+      const before = candles[i - 1].time as number;
+      const after = candles[i].time as number;
+      if (brisbaneGold4hBucketStart(after) === after && ((after % 86_400) + 86_400) % 86_400 === 23 * 3_600) {
+        boundaries.push({ before: before as UTCTimestamp, after: after as UTCTimestamp });
+      }
+    }
+    return boundaries;
+  }
   const maxGap = 4 * 86_400;
   for (let i = 1; i < candles.length && boundaries.length < 1_000; i++) {
     const before = candles[i - 1].time as number;
@@ -508,13 +519,14 @@ interface CountdownProps {
   candles: Candle[];
   timeframe: Timeframe;
   assetClass: PaneState['assetClass'];
+  symbol: string;
 }
 
 /**
  * TradingView-style countdown to the close of the current bar, drawn on the price axis directly
  * under the last-price label. Only shown while the market is open; ticks once a second.
  */
-function BarCountdown({ containerRef, seriesRef, candles, timeframe, assetClass }: CountdownProps) {
+function BarCountdown({ containerRef, seriesRef, candles, timeframe, assetClass, symbol }: CountdownProps) {
   const lastRef = useRef<Candle | null>(null);
   lastRef.current = candles.length ? candles[candles.length - 1] : null;
   const [now, setNow] = useState(() => Date.now());
@@ -547,7 +559,7 @@ function BarCountdown({ containerRef, seriesRef, candles, timeframe, assetClass 
   const last = lastRef.current;
   if (!last || y == null) return null;
   if (marketStatus(assetClass, new Date(now)) !== 'open') return null;
-  const closeAt = barCloseTime(timeframe, assetClass, last.time as number, now);
+  const closeAt = barCloseTime(timeframe, assetClass, last.time as number, now, symbol === 'C:XAUUSD' && timeframe === '4h');
   if (closeAt == null) return null;
   const remaining = closeAt - now;
   if (remaining <= 0 || remaining > 400 * 86_400_000) return null;
@@ -622,7 +634,7 @@ export default function ChartPane({ pane, active, registerController, unregister
     () => regularSessionCandles(rawCandles, pane.timeframe, pane.assetClass, pane.session),
     [rawCandles, pane.timeframe, pane.assetClass, pane.session],
   );
-  const breakBoundaries = useMemo(() => sessionBoundaries(candles, pane.timeframe, pane.sessionBreaks), [candles, pane.timeframe, pane.sessionBreaks]);
+  const breakBoundaries = useMemo(() => sessionBoundaries(candles, pane.timeframe, pane.sessionBreaks, pane.symbol), [candles, pane.timeframe, pane.sessionBreaks, pane.symbol]);
   const [sessionMarkers, setSessionMarkers] = useState<number[]>([]);
   const [precision, setPrecision] = useState(2);
   const [hover, setHover] = useState<HoverInfo | null>(null);
@@ -1058,7 +1070,7 @@ export default function ChartPane({ pane, active, registerController, unregister
       }}
     >
       <div ref={containerRef} className="absolute inset-0" onMouseDown={handlePaneMouseDown} />
-      <BarCountdown containerRef={containerRef} seriesRef={seriesRef} candles={candles} timeframe={pane.timeframe} assetClass={pane.assetClass} />
+      <BarCountdown containerRef={containerRef} seriesRef={seriesRef} candles={candles} timeframe={pane.timeframe} assetClass={pane.assetClass} symbol={pane.symbol} />
       {sessionMarkers.map((x, i) => (
         <div key={`session-marker-${i}-${Math.round(x)}`} aria-hidden="true" className="pointer-events-none absolute top-0 bottom-6 z-[4] border-l border-dashed border-tv-muted/60" style={{ left: x }} />
       ))}
