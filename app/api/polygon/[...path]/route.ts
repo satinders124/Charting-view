@@ -181,7 +181,14 @@ function sanitiseAggregates(
     // and move its open back to Friday's close. The Friday-to-Monday gap is
     // real: that move happened during the Sunday reopen, and a real chart
     // shows it.
-    if (spot) {
+    //
+    // Only *daily* bars are affected. To understand why, note who gets
+    // stamped where: a day bar carries the label of the day it covers, but
+    // weekly and monthly bars are labelled with the Sunday their period
+    // starts on (and the 1st for months). Applying a weekend rule to those
+    // would delete the entire weekly and monthly series, which is exactly
+    // the bug this guard prevents.
+    if (spot && expected < 7 * 86_400_000) {
       const dow = new Date(r.t).getUTCDay(); // 0 = Sunday, 6 = Saturday
       if (dow === 0 || dow === 6) {
         dropped++;
@@ -244,8 +251,13 @@ async function fetchUpstream(path: string, qs: string): Promise<CacheEntry> {
         const toMs = Date.parse(rollup[5]);
         let folded = rollupHours(parsed.results ?? [], Number(rollup[2]) || 1);
         // Respect the caller's window so the chart does not receive bars it did not ask for.
+        //
+        // The upper bound is the END OF the `to` day, not its midnight. Massive treats the to
+        // date as inclusive of the whole day, but Date.parse('2026-11-30') is 00:00, so a naive
+        // `t <= toMs` silently discarded every bar after midnight on the final day — a whole
+        // session missing from the right edge of every 1h and 4h chart.
         if (Number.isFinite(fromMs)) folded = folded.filter((b) => b.t >= fromMs - 3_600_000 * 24);
-        if (Number.isFinite(toMs)) folded = folded.filter((b) => b.t <= toMs);
+        if (Number.isFinite(toMs)) folded = folded.filter((b) => b.t < toMs + 86_400_000);
         const limitParam = Number(search.get('limit'));
         if (Number.isFinite(limitParam) && limitParam > 0 && folded.length > limitParam) {
           folded = folded.slice(folded.length - limitParam);
