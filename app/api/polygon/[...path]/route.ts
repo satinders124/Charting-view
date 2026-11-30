@@ -30,7 +30,10 @@ export const dynamic = 'force-dynamic';
  *   Clients mark background work (watchlist quotes) with `?_prio=low` so chart loads win.
  */
 
-const UPSTREAM = 'https://api.polygon.io';
+// Upstream host. Massive (formerly Polygon) serves the identical API surface at
+// api.massive.com, so the same proxy works against either — override with POLYGON_API_HOST
+// if a future plan or region needs a different base.
+const UPSTREAM = process.env.POLYGON_API_HOST ?? 'https://api.massive.com';
 const MAX_CACHE_ENTRIES = 500;
 const UPSTREAM_TIMEOUT_MS = 20_000;
 const MAX_QUEUE_WAIT_MS = 60_000;
@@ -94,6 +97,33 @@ function evictIfNeeded() {
   for (let i = 0; i < excess; i++) cache.delete(entries[i][0]);
 }
 
+/**
+ * Hour-multiplier aggregates are not included in every plan (the Currencies tier has minute
+ * and day only, and /range/1/hour returns an empty result set). Rather than break every 1h/4h
+ * chart, fetch the base minutes and fold them up here. Only hour-based windows are rewritten;
+ * anything the plan does support passes straight through.
+ */
+const ROLLUP_RE = /^v2\/aggs\/ticker\/([^/]+)\/range\/(\d+)\/(hour)\/([^/?]+)\/([^/?]+)$/i;
+
+/** Fold minute bars into `mult`-hour buckets aligned to the UTC hour. */
+function rollupHours(minutes: { t: number; o: number; h: number; l: number; c: number; v: number }[], mult: number) {
+  const size = mult * 3_600_000;
+  const buckets = new Map<number, { t: number; o: number; h: number; l: number; c: number; v: number }>();
+  for (const b of minutes) {
+    const key = Math.floor(b.t / size) * size;
+    const cur = buckets.get(key);
+    if (!cur) {
+      buckets.set(key, { t: key, o: b.o, h: b.h, l: b.l, c: b.c, v: b.v ?? 0 });
+    } else {
+      cur.h = Math.max(cur.h, b.h);
+      cur.l = Math.min(cur.l, b.l);
+      cur.c = b.c;
+      cur.v += b.v ?? 0;
+    }
+  }
+  return [...buckets.values()].sort((a, b) => a.t - b.t);
+}
+
 async function fetchUpstream(path: string, qs: string): Promise<CacheEntry> {
   const search = new URLSearchParams(qs);
   search.delete('_ttl');
@@ -102,15 +132,52 @@ async function fetchUpstream(path: string, qs: string): Promise<CacheEntry> {
   const qsText = search.toString();
   const url = `${UPSTREAM}/${path}?${qsText}${qsText ? '&' : ''}apiKey=${encodeURIComponent(key)}`;
 
+  const rollup = path.match(ROLLUP_RE);
+  // When folding minutes into hours, ask for the NEWEST minutes the plan will serve in one
+  // call (limit 50000, desc) instead of inheriting the hour request's small limit — otherwise
+  // the rollup only sees the first few minutes of the window and returns one or two bars.
+  let upstreamUrl = url;
+  if (rollup) {
+    const minuteQs = new URLSearchParams(search);
+    minuteQs.set('limit', '50000');
+    minuteQs.set('sort', 'desc');
+    upstreamUrl = `${UPSTREAM}/${path.replace(/\/range\/\d+\/hour\//i, '/range/1/minute/')}?${minuteQs.toString()}${minuteQs.toString() ? '&' : ''}apiKey=${encodeURIComponent(key)}`;
+  }
+
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), UPSTREAM_TIMEOUT_MS);
   try {
-    const res = await fetch(url, {
+    const res = await fetch(upstreamUrl, {
       signal: controller.signal,
       cache: 'no-store',
       headers: { accept: 'application/json' },
     });
-    const body = await res.text();
+    let body = await res.text();
+
+    // Fold the minute response into the requested hour buckets before it is cached.
+    if (rollup && res.ok) {
+      try {
+        const parsed = JSON.parse(body) as { results?: { t: number; o: number; h: number; l: number; c: number; v: number }[] };
+        const fromMs = Date.parse(rollup[4]);
+        const toMs = Date.parse(rollup[5]);
+        let folded = rollupHours(parsed.results ?? [], Number(rollup[2]) || 1);
+        // Respect the caller's window so the chart does not receive bars it did not ask for.
+        if (Number.isFinite(fromMs)) folded = folded.filter((b) => b.t >= fromMs - 3_600_000 * 24);
+        if (Number.isFinite(toMs)) folded = folded.filter((b) => b.t <= toMs);
+        const limitParam = Number(search.get('limit'));
+        if (Number.isFinite(limitParam) && limitParam > 0 && folded.length > limitParam) {
+          folded = folded.slice(folded.length - limitParam);
+        }
+        body = JSON.stringify({
+          ...parsed,
+          queryCount: folded.length,
+          resultsCount: folded.length,
+          results: folded,
+        });
+      } catch {
+        /* not JSON: leave the body alone and let the client see the upstream answer */
+      }
+    }
     let ttl = ttlSeconds(path, search);
     if (res.status === 429) ttl = 15;
     else if (res.status >= 500) ttl = 5;
