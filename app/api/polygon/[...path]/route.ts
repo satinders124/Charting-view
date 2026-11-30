@@ -170,26 +170,20 @@ function sanitiseAggregates(
   for (const r of results) {
     const v = r.v ?? 0;
 
-    // Structural rule: spot FX and metals do not trade at the weekend. The
-    // Sunday "day" bar is the 60-minute reopen being reported as a full
-    // session, and plotted on its own it reads as a fake gap up on Monday.
-    // Rather than throw that trading away, fold the weekend into the next
-    // weekday bar so Monday opens where the market actually reopened.
+    // Structural rule: spot FX and metals do not trade at the weekend. What
+    // the feed calls a Sunday "day" bar is the two-hour Sunday reopen being
+    // reported as a full session, and plotted on its own it reads as a fake
+    // gap up on Monday.
+    //
+    // It must simply be dropped. The weekday bars are UTC calendar days that
+    // already contain their own session, so folding the fragment into Monday
+    // would stretch Monday's wick to a price that never traded during Monday
+    // and move its open back to Friday's close. The Friday-to-Monday gap is
+    // real: that move happened during the Sunday reopen, and a real chart
+    // shows it.
     if (spot) {
-      const dow = new Date(r.t).getUTCDay();
+      const dow = new Date(r.t).getUTCDay(); // 0 = Sunday, 6 = Saturday
       if (dow === 0 || dow === 6) {
-        const next = results[results.indexOf(r) + 1];
-        if (next) {
-          const ndow = new Date(next.t).getUTCDay();
-          if (ndow !== 0 && ndow !== 6) {
-            // Widen the following weekday bar to include the weekend session.
-            const merged = results[results.indexOf(next)];
-            merged.o = r.o;
-            merged.h = Math.max(merged.h, r.h);
-            merged.l = Math.min(merged.l, r.l);
-            merged.v = (merged.v ?? 0) + v;
-          }
-        }
         dropped++;
         continue;
       }
