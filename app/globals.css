@@ -1,0 +1,79 @@
+@import "tailwindcss";
+
+@theme {
+  --color-tv-bg: #131722;
+  --color-tv-panel: #1e222d;
+  --color-tv-panel-2: #2a2e39;
+  --color-tv-border: #363a45;
+  --color-tv-text: #d1d4dc;
+  --color-tv-muted: #787b86;
+  --color-tv-up: #26a69a;
+  --color-tv-down: #ef5350;
+  --color-tv-accent: #2962ff;
+  --color-tv-stock: #2962ff;
+  --color-tv-crypto: #ff9800;
+  --color-tv-forex: #ab47bc;
+  --color-tv-index: #e57383;
+  --font-sans: -apple-system, BlinkMacSystemFont, "Trebuchet MS", Roboto, Ubuntu, "Segoe UI", sans-serif;
+}
+
+html,
+body {
+  height: 100%;
+}
+
+body {
+  @apply bg-tv-bg text-tv-text antialiased;
+  overscroll-behavior: none;
+}
+
+* {
+  scrollbar-width: thin;
+  scrollbar-color: #363a45 transparent;
+}
+*::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+*::-webkit-scrollbar-thumb {
+  background: #363a45;
+  border-radius: 4px;
+}
+*::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+input,
+button,
+select {
+  font: inherit;
+}
+
+button {
+  cursor: pointer;
+}
+button:disabled {
+  cursor: default;
+}
+
+.no-select {
+  user-select: none;
+}
+
+/* Hide the number-input spinners that some browsers render inside the symbol search. */
+input::-webkit-search-cancel-button {
+  -webkit-appearance: none;
+}
+
+@keyframes pv-pulse {
+  0%,
+  100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.35;
+  }
+}
+.pv-live-dot {
+  animation: pv-pulse 1.6s ease-in-out infinite;
+}
