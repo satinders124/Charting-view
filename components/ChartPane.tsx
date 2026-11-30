@@ -27,6 +27,7 @@ import {
 } from 'lightweight-charts';
 import { Check, ChevronRight, LoaderCircle, RefreshCw, RotateCcw, Settings2, TriangleExclamationPoint, X } from 'lucide-react';
 import { useAggregates } from '@/lib/useAggregates';
+import { useDrawingInput, type DrawingInputHandlers } from '@/lib/useDrawingInput';
 import { polygonFetch } from '@/lib/polygonFetch';
 import { ASSET_CLASS_COLORS, displaySymbol, pricePrecisionFor } from '@/lib/symbols';
 import { formatChange, formatPct, formatPrice, formatVolume } from '@/lib/format';
@@ -938,53 +939,29 @@ export default function ChartPane({ pane, active, registerController, unregister
   }, [pane.drawings]);
 
   // 6) DOM mouse events → drawing primitive (v5 primitives only get cursor styling from the chart).
-  const panePoint = useCallback(
-    (clientX: number, clientY: number): { x: number; y: number; inside: boolean } | null => {
-      const el = containerRef.current;
-      if (!el) return null;
-      // The first canvas inside the chart container is the main price pane.
-      const canvas = el.querySelector('canvas');
-      const rect = (canvas ?? el).getBoundingClientRect();
-      if (!rect.width || !rect.height) return null;
-      const x = clientX - rect.left;
-      const y = clientY - rect.top;
-      return { x, y, inside: x >= 0 && y >= 0 && x <= rect.width && y <= rect.height };
+  // Drawing input: pointer events so mouse, finger and stylus all behave the same.
+  // Handlers live in a ref so the hook keeps stable identities across re-renders.
+  const drawingHandlersRef = useRef<DrawingInputHandlers | null>(null);
+  drawingHandlersRef.current = {
+    isReady: () => {
+      const prim = primRef.current;
+      return !!prim && prim.isReady();
     },
-    [],
-  );
-
-  useEffect(() => {
-    const onMove = (e: MouseEvent) => {
+    isInteracting: () => primRef.current?.isInteracting() ?? false,
+    pointerDown: (x, y, pointerType) => {
       const prim = primRef.current;
-      if (!prim || !prim.isReady()) return;
-      const pt = panePoint(e.clientX, e.clientY);
-      if (!pt) return;
-      if (!pt.inside && !prim.isInteracting()) return;
-      prim.onMouseMove(pt.x, pt.y, pt.inside);
-    };
-    const onUp = (e: MouseEvent) => {
+      if (!prim || !prim.isReady()) return false;
+      return prim.onMouseDown(x, y, pointerType === 'mouse' ? 'mouse' : pointerType === 'pen' ? 'pen' : 'touch');
+    },
+    pointerMove: (x, y, inside) => primRef.current?.onMouseMove(x, y, inside),
+    pointerUp: (x, y, inside) => primRef.current?.onMouseUp(x, y, inside),
+    pointerHover: (x, y, inside) => {
       const prim = primRef.current;
-      if (!prim || !prim.isReady()) return;
-      const pt = panePoint(e.clientX, e.clientY);
-      if (!pt) return;
-      prim.onMouseUp(pt.x, pt.y, pt.inside);
-    };
-    window.addEventListener('mousemove', onMove);
-    window.addEventListener('mouseup', onUp);
-    return () => {
-      window.removeEventListener('mousemove', onMove);
-      window.removeEventListener('mouseup', onUp);
-    };
-  }, [panePoint]);
-
-  const handlePaneMouseDown = (e: ReactMouseEvent<HTMLDivElement>) => {
-    if (e.button !== 0) return;
-    const prim = primRef.current;
-    if (!prim || !prim.isReady()) return;
-    const pt = panePoint(e.clientX, e.clientY);
-    if (!pt || !pt.inside) return;
-    if (prim.onMouseDown(pt.x, pt.y)) e.preventDefault();
+      if (prim && prim.isReady()) prim.onMouseMove(x, y, inside);
+    },
   };
+
+  const drawingInput = useDrawingInput(containerRef, drawingHandlersRef);
 
   // ---- render -----------------------------------------------------------------
 
@@ -1069,7 +1046,15 @@ export default function ChartPane({ pane, active, registerController, unregister
         setContextMenu({ x, y, kind: onTimeAxis ? 'axis' : 'chart' });
       }}
     >
-      <div ref={containerRef} className="absolute inset-0" onMouseDown={handlePaneMouseDown} />
+      <div
+        ref={containerRef}
+        className="absolute inset-0"
+        style={{ touchAction: tool === 'cursor' ? undefined : 'none' }}
+        onPointerDown={drawingInput.onPointerDown}
+        onPointerMove={drawingInput.onPointerMove}
+        onPointerUp={drawingInput.onPointerUp}
+        onPointerCancel={drawingInput.onPointerCancel}
+      />
       <BarCountdown containerRef={containerRef} seriesRef={seriesRef} candles={candles} timeframe={pane.timeframe} assetClass={pane.assetClass} symbol={pane.symbol} />
       {sessionMarkers.map((x, i) => (
         <div key={`session-marker-${i}-${Math.round(x)}`} aria-hidden="true" className="pointer-events-none absolute top-0 bottom-6 z-[4] border-l border-dashed border-tv-muted/60" style={{ left: x }} />

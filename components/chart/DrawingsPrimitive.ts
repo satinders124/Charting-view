@@ -55,10 +55,22 @@ interface Drag {
   originals: DrawingPoint[];
 }
 
+export type PointerKind = 'mouse' | 'touch' | 'pen';
+
 const HANDLE_RADIUS = 5;
 const HANDLE_HIT_RADIUS = 9;
 const HIT_TOLERANCE = 6;
 const MIN_DRAG_PX = 5;
+
+/**
+ * Fingers are roughly 9mm wide and land less precisely than a mouse. These wider
+ * targets make handles grabbable and lines selectable by touch without changing
+ * mouse behaviour, which stays pixel-accurate.
+ */
+const HANDLE_HIT_RADIUS_TOUCH = 18;
+const HIT_TOLERANCE_TOUCH = 14;
+/** Drawn larger on touch so the grabbed point is visible under the fingertip. */
+const HANDLE_RADIUS_TOUCH = 8;
 const FONT = '11px -apple-system, BlinkMacSystemFont, "Trebuchet MS", Roboto, Ubuntu, sans-serif';
 
 function roundRectPath(ctx: CanvasRenderingContext2D, x: number, y: number, w: number, h: number, r: number) {
@@ -86,6 +98,8 @@ export class DrawingsPrimitive implements ISeriesPrimitive<Time> {
 
   private pending: Pending | null = null;
   private drag: Drag | null = null;
+  /** Which input device started the current interaction; drives hit tolerance. */
+  private pointerKind: PointerKind = 'mouse';
   hoverTarget: HitTarget | null = null;
   paneSize: XY = { x: 0, y: 0 };
 
@@ -210,7 +224,8 @@ export class DrawingsPrimitive implements ISeriesPrimitive<Time> {
   }
 
   /** Pane-local mouse down. Returns true when the event belongs to a drawing interaction. */
-  onMouseDown(x: number, y: number): boolean {
+  onMouseDown(x: number, y: number, pointer: PointerKind = 'mouse'): boolean {
+    this.pointerKind = pointer;
     if (!this.isReady()) return false;
 
     if (this.tool !== 'cursor') {
@@ -230,7 +245,7 @@ export class DrawingsPrimitive implements ISeriesPrimitive<Time> {
     }
 
     this.pending = null;
-    const target = this.hitTarget(x, y);
+    const target = this.hitTarget(x, y, this.pointerKind);
 
     if (target) {
       const d = this.findDrawing(target.drawingId);
@@ -411,16 +426,20 @@ export class DrawingsPrimitive implements ISeriesPrimitive<Time> {
     return { time: this.logicalToTime(logical), price };
   }
 
-  private hitTarget(x: number, y: number): HitTarget | null {
+  private hitTarget(x: number, y: number, pointer: PointerKind = 'mouse'): HitTarget | null {
     const size: Size = { width: this.paneSize.x, height: this.paneSize.y };
     if (!size.width || this.tool !== 'cursor') return null;
+
+    const touch = pointer === 'touch' || pointer === 'pen';
+    const handleRadius = touch ? HANDLE_HIT_RADIUS_TOUCH : HANDLE_HIT_RADIUS;
+    const bodyTol = touch ? HIT_TOLERANCE_TOUCH : HIT_TOLERANCE;
 
     const selected = this.selectedId ? this.findDrawing(this.selectedId) : undefined;
     if (selected) {
       const pts = selected.points.map((p) => this.toPixel(p));
       for (let i = 0; i < pts.length; i++) {
         const p = pts[i];
-        if (p && Math.hypot(p.x - x, p.y - y) <= HANDLE_HIT_RADIUS) {
+        if (p && Math.hypot(p.x - x, p.y - y) <= handleRadius) {
           return { kind: 'handle', drawingId: selected.id, pointIndex: i };
         }
       }
@@ -430,7 +449,7 @@ export class DrawingsPrimitive implements ISeriesPrimitive<Time> {
       const d = this.drawings[i];
       const pts = d.points.map((p) => this.toPixel(p));
       if (pts.some((p) => !p)) continue;
-      if (hitTestBody(d.kind, pts as XY[], { x, y }, size, HIT_TOLERANCE)) {
+      if (hitTestBody(d.kind, pts as XY[], { x, y }, size, bodyTol)) {
         return { kind: 'body', drawingId: d.id };
       }
     }
