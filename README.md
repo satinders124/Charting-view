@@ -11,12 +11,12 @@ rate-governs every upstream call.
 ## Features
 
 - **Charts** — candlesticks, bars, line, area · crosshair with OHLC + change legend · timeframes `1m → 1M` ·
-  reset/fit-to-data from the toolbar or right-click menu · bottom time-axis menu for reset time scale, time zone, session breaks, and supported trading sessions · hourly history is fetched in safe windows so Polygon's 50k base-aggregate cap does not truncate 1h/4h charts · **real-time candles**: on plans with unlimited crypto/forex the forming bar is rebuilt every few seconds from
+  reset/fit-to-data from the toolbar or right-click menu · bottom time-axis menu for reset time scale, time zone, session breaks, and supported trading sessions · hourly history is fetched in safe windows so Polygon's 50k base-aggregate cap does not truncate 1h/4h charts · XAUUSD 4h bars are rebuilt from hourly data on the Brisbane 09:00 session anchor (09–13, 13–17, etc.), with the session marker immediately before the reopen bar · **real-time candles**: on plans with unlimited crypto/forex the forming bar is rebuilt every few seconds from
   Polygon's 1-second aggregates (minute bars only publish after they close), and Polygon WebSocket trades are
   folded in on top when the key is entitled to them (`/api/stream` relays the socket through the Worker — the
   API key never reaches the browser). Plans with a small request budget keep market-aware polling instead.
 - **Bar countdown** — TradingView-style timer under the last price on the axis, to the close of the current bar
-  (intraday buckets in UTC, crypto day/week roll at 00:00 UTC Monday, US stocks 16:00 New York, FX 17:00 New York).
+  (most intraday buckets align to UTC; XAUUSD 4h closes on the Brisbane-aligned 4h grid, crypto day/week roll at 00:00 UTC Monday, US stocks 16:00 New York, FX 17:00 New York).
 - **Symbols** — US stocks via Polygon reference search (`Ctrl/⌘ + K`), curated crypto / forex / index lists, including spot gold (`XAUUSD`).
 - **Watchlist** — persisted in `localStorage`; last price and daily change, refreshed per asset class
   (real-time single-ticker snapshots for crypto/forex on paid plans, daily aggregates otherwise). Limited-plan
