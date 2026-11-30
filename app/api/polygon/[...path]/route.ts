@@ -105,26 +105,6 @@ function evictIfNeeded() {
  */
 const ROLLUP_RE = /^v2\/aggs\/ticker\/([^/]+)\/range\/(\d+)\/(hour)\/([^/?]+)\/([^/?]+)$/i;
 
-/** Fold minute bars into `mult`-hour buckets aligned to the UTC hour. */
-function rollupHours(minutes: { t: number; o: number; h: number; l: number; c: number; v: number }[], mult: number) {
-  const size = mult * 3_600_000;
-  const buckets = new Map<number, { t: number; o: number; h: number; l: number; c: number; v: number }>();
-  for (const b of minutes) {
-    const key = Math.floor(b.t / size) * size;
-    const cur = buckets.get(key);
-    if (!cur) {
-      buckets.set(key, { t: key, o: b.o, h: b.h, l: b.l, c: b.c, v: b.v ?? 0 });
-    } else {
-      cur.h = Math.max(cur.h, b.h);
-      cur.l = Math.min(cur.l, b.l);
-      cur.c = b.c;
-      cur.v += b.v ?? 0;
-    }
-  }
-  return [...buckets.values()].sort((a, b) => a.t - b.t);
-}
-
-
 /**
  * Two classes of bogus bar come back from the aggregates endpoint for spot FX and
  * metals, and both produce visibly wrong candles:
@@ -222,15 +202,19 @@ async function fetchUpstream(path: string, qs: string): Promise<CacheEntry> {
   const url = `${UPSTREAM}/${path}?${qsText}${qsText ? '&' : ''}apiKey=${encodeURIComponent(key)}`;
 
   const rollup = path.match(ROLLUP_RE);
-  // When folding minutes into hours, ask for the NEWEST minutes the plan will serve in one
-  // call (limit 50000, desc) instead of inheriting the hour request's small limit — otherwise
-  // the rollup only sees the first few minutes of the window and returns one or two bars.
+  // Hour aggregates used to be rebuilt here from minute bars, because the Currencies tier was
+  // believed not to serve them. It does, and the rebuild was never quite right: minutes alone
+  // cannot reproduce the thin session-edge hours the feed fills in, so 1h and 4h charts drifted
+  // from the daily bar they are supposed to add up to.
+  //
+  // The request now passes through untouched. One thing still has to be forced: Polygon meters
+  // an hour query against the MINUTE budget, so a caller asking for `limit=5000` hours silently
+  // receives ~86 bars and a window that stops early. 50000 is the ceiling and returns the span.
   let upstreamUrl = url;
   if (rollup) {
-    const minuteQs = new URLSearchParams(search);
-    minuteQs.set('limit', '50000');
-    minuteQs.set('sort', 'desc');
-    upstreamUrl = `${UPSTREAM}/${path.replace(/\/range\/\d+\/hour\//i, '/range/1/minute/')}?${minuteQs.toString()}${minuteQs.toString() ? '&' : ''}apiKey=${encodeURIComponent(key)}`;
+    const hourQs = new URLSearchParams(search);
+    hourQs.set('limit', '50000');
+    upstreamUrl = `${UPSTREAM}/${path}?${hourQs.toString()}${hourQs.toString() ? '&' : ''}apiKey=${encodeURIComponent(key)}`;
   }
 
   const controller = new AbortController();
@@ -243,35 +227,6 @@ async function fetchUpstream(path: string, qs: string): Promise<CacheEntry> {
     });
     let body = await res.text();
 
-    // Fold the minute response into the requested hour buckets before it is cached.
-    if (rollup && res.ok) {
-      try {
-        const parsed = JSON.parse(body) as { results?: { t: number; o: number; h: number; l: number; c: number; v: number }[] };
-        const fromMs = Date.parse(rollup[4]);
-        const toMs = Date.parse(rollup[5]);
-        let folded = rollupHours(parsed.results ?? [], Number(rollup[2]) || 1);
-        // Respect the caller's window so the chart does not receive bars it did not ask for.
-        //
-        // The upper bound is the END OF the `to` day, not its midnight. Massive treats the to
-        // date as inclusive of the whole day, but Date.parse('2026-11-30') is 00:00, so a naive
-        // `t <= toMs` silently discarded every bar after midnight on the final day — a whole
-        // session missing from the right edge of every 1h and 4h chart.
-        if (Number.isFinite(fromMs)) folded = folded.filter((b) => b.t >= fromMs - 3_600_000 * 24);
-        if (Number.isFinite(toMs)) folded = folded.filter((b) => b.t < toMs + 86_400_000);
-        const limitParam = Number(search.get('limit'));
-        if (Number.isFinite(limitParam) && limitParam > 0 && folded.length > limitParam) {
-          folded = folded.slice(folded.length - limitParam);
-        }
-        body = JSON.stringify({
-          ...parsed,
-          queryCount: folded.length,
-          resultsCount: folded.length,
-          results: folded,
-        });
-      } catch {
-        /* not JSON: leave the body alone and let the client see the upstream answer */
-      }
-    }
     // Clean day/week/month aggregates before they reach the chart.
     const spanMatch = path.match(/\/range\/(\d+)\/(minute|hour|day|week|month)\//i);
     if (res.ok && spanMatch && /^(day|week|month)$/i.test(spanMatch[2])) {
