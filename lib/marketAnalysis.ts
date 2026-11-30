@@ -30,6 +30,8 @@
  * trade, so the output can be backtested and scored.
  */
 
+import { strategyFor, type StrategyId } from './strategies';
+
 export type Direction = 'long' | 'short' | 'none';
 export type AssetKind = 'crypto' | 'fx' | 'other';
 
@@ -93,6 +95,8 @@ export interface TradePlan {
   assetKind: AssetKind;
   direction: Direction;
   setup: string | null;
+  strategyId: StrategyId | null;
+  strategyName: string | null;
   reasons: string[];
   entry: number | null;
   stop: number | null;
@@ -102,7 +106,7 @@ export interface TradePlan {
   rewardRisk: number | null;
   confidence: number;
   /** Measured historical performance for this asset class, so the user can judge it. */
-  trackRecord: { trades: number; winRate: number; perTradePct: number; note?: string; losingYears?: string } | null;
+  trackRecord: { trades: number; winRate: number; perTradePct: number; profitFactor: number; span: string; note: string } | null;
   context: {
     price: number;
     atr: number;
@@ -173,13 +177,6 @@ function lookupLift(table: readonly { max: number; lift: number }[], value: numb
   return 0;
 }
 
-/** Position size in units of the base asset for a given account and risk %. */
-export function positionSize(accountSize: number, riskPct: number, entry: number, stop: number): number {
-  const perUnit = Math.abs(entry - stop);
-  if (perUnit <= 0) return 0;
-  return (accountSize * (riskPct / 100)) / perUnit;
-}
-
 export function assetKindOf(symbol: string): AssetKind {
   if (symbol.startsWith('X:')) return 'crypto';
   if (symbol.startsWith('C:')) return 'fx';
@@ -189,13 +186,16 @@ export function assetKindOf(symbol: string): AssetKind {
 export function analyseMarket(symbol: string, timeframe: string, candles: Candle[]): TradePlan {
   const assetKind = assetKindOf(symbol);
   const notes: string[] = [];
+  const strat = strategyFor(symbol);
 
-  const blank = (regime: string): TradePlan => ({
+  const base = (regime: string): TradePlan => ({
     symbol,
     timeframe,
     assetKind,
     direction: 'none',
     setup: null,
+    strategyId: strat?.id ?? null,
+    strategyName: strat?.name ?? null,
     reasons: [],
     entry: null,
     stop: null,
@@ -204,7 +204,7 @@ export function analyseMarket(symbol: string, timeframe: string, candles: Candle
     riskPerUnit: null,
     rewardRisk: null,
     confidence: 0,
-    trackRecord: null,
+    trackRecord: strat?.record ?? null,
     context: {
       price: candles.at(-1)?.close ?? 0,
       atr: 0,
@@ -221,9 +221,15 @@ export function analyseMarket(symbol: string, timeframe: string, candles: Candle
     notes,
   });
 
-  if (candles.length < 60) {
-    notes.push(`Only ${candles.length} candles available — need at least 60 to judge a ${CONFIG.lookback}-bar range.`);
-    return blank('insufficient history');
+  if (!strat) {
+    notes.push('No validated strategy exists for this instrument yet.');
+    return base('unsupported');
+  }
+
+  const lookback = strat.params.lookback ?? 20;
+  if (candles.length < Math.max(lookback + 2, 60)) {
+    notes.push(`Only ${candles.length} candles — need ${Math.max(lookback + 2, 60)} to judge this setup.`);
+    return base('insufficient history');
   }
 
   const closes = candles.map((c) => c.close);
@@ -235,9 +241,9 @@ export function analyseMarket(symbol: string, timeframe: string, candles: Candle
   const price = closes[i];
   const atr = a[i];
   const atrPct = (atr / price) * 100;
-  const window = candles.slice(i - CONFIG.lookback, i);
-  const rangeHigh = Math.max(...window.map((c) => c.high));
-  const rangeLow = Math.min(...window.map((c) => c.low));
+  const win = candles.slice(Math.max(0, i - lookback), i);
+  const rangeHigh = win.length ? Math.max(...win.map((c) => c.high)) : price;
+  const rangeLow = win.length ? Math.min(...win.map((c) => c.low)) : price;
   const rangeWidthPct = ((rangeHigh - rangeLow) / price) * 100;
   const distEma50Pct = ((price - e50[i]) / e50[i]) * 100;
 
@@ -254,89 +260,88 @@ export function analyseMarket(symbol: string, timeframe: string, candles: Candle
     distanceToBreakoutPct: ((rangeHigh - price) / price) * 100,
   };
 
+  const stopDistance = atr * strat.params.atrStop;
+  const rr = strat.params.rewardRisk;
+  const stopped = (dir: Direction, entry: number, stop: number, take: number, reasons: string[], confidence: number): TradePlan => ({
+    ...base(''),
+    direction: dir,
+    setup: strat.name,
+    reasons,
+    entry: roundPrice(entry),
+    stop: roundPrice(stop),
+    takeProfit: roundPrice(take),
+    invalidation: roundPrice(stop),
+    riskPerUnit: Math.abs(stopDistance),
+    rewardRisk: rr,
+    confidence,
+    trackRecord: strat.record,
+    context,
+    regime: `${strat.id} · ATR ${atrPct.toFixed(1)}%`,
+    notes,
+  });
+
+  // ---- FX mean-reversion: fade RSI extremes ------------------------------------------
+  if (strat.id === 'fx-meanrev') {
+    const lo = strat.params.rsiLow ?? 20;
+    const hi = strat.params.rsiHigh ?? 75;
+    const crossedUp = r[i - 1] < lo && r[i] >= lo;
+    const crossedDn = r[i - 1] > hi && r[i] <= hi;
+    if (!crossedUp && !crossedDn) {
+      notes.push(`Waiting for RSI to recover from below ${lo} (buy) or fall back from above ${hi} (sell). RSI is ${r[i].toFixed(0)}.`);
+      notes.push('Breakouts lose money on FX — this strategy fades extremes instead, which is the only FX edge that survived testing.');
+      return { ...base('no RSI extreme'), context };
+    }
+    const dir: Direction = crossedUp ? 'long' : 'short';
+    const entry = price;
+    const stop = dir === 'long' ? price - stopDistance : price + stopDistance;
+    const take = dir === 'long' ? price + stopDistance * rr : price - stopDistance * rr;
+    notes.push(`RSI recovered from ${r[i - 1].toFixed(0)} to ${r[i].toFixed(0)} — mean reversion trigger.`);
+    notes.push('This is a thin edge (+0.25% per trade measured). Small target, quick exit, no heroics.');
+    return stopped(dir, entry, stop, take, [
+      `RSI crossed back through ${crossedUp ? lo : hi} after an extreme reading.`,
+      `Stop is ${strat.params.atrStop}× ATR (${roundPrice(atr)}), target ${rr}R.`,
+    ], 58);
+  }
+
+  // ---- Breakout strategies (gold, crypto) --------------------------------------------
   const brokeUp = price > rangeHigh;
-  const brokeDown = price < rangeLow;
+  const brokeDown = price < rangeLow && !strat.params.longOnly;
 
-  // ---- No breakout: say so, and say what would change it -------------------------------
   if (!brokeUp && !brokeDown) {
-    notes.push(
-      `Price is ${context.distanceToBreakoutPct.toFixed(2)}% below the ${CONFIG.lookback}-bar high (${roundPrice(rangeHigh)}).`,
-    );
-    notes.push('A trade only exists when price closes outside that range. Until then, waiting IS the decision.');
-    return { ...blank(`ranging between ${roundPrice(rangeLow)} and ${roundPrice(rangeHigh)}`), context };
+    notes.push(`Price is ${context.distanceToBreakoutPct.toFixed(2)}% below the ${lookback}-bar high (${roundPrice(rangeHigh)}).`);
+    notes.push('The trade only exists when price closes outside the range. Until then, waiting is the decision.');
+    return { ...base(`ranging ${roundPrice(rangeLow)}–${roundPrice(rangeHigh)}`), context };
   }
 
-  // ---- Asset-class gate: the measured edge is crypto-only -------------------------------
-  if (assetKind !== 'crypto') {
-    notes.push(
-      assetKind === 'fx'
-        ? 'Breakouts were measured across 15,460 FX trades and LOST money (−0.24% per trade). This engine will not issue an FX breakout signal.'
-        : 'Breakouts were only validated on crypto. No edge has been measured for this asset class, so no trade is issued.',
-    );
-    notes.push('If you want an FX strategy we need to find a different rule set that survives the same test — not reuse this one.');
-    return {
-      ...blank('breakout on an asset class with no measured edge'),
-      context,
-      invalidation: brokeUp ? roundPrice(rangeLow) : roundPrice(rangeHigh),
-    };
+  // Volatility gate: measured as the strongest predictor on crypto, and it holds on gold too.
+  if (strat.id === 'crypto-breakout' && atrPct < CONFIG.minAtrPct) {
+    notes.push(`ATR is only ${atrPct.toFixed(2)}% of price — low-volatility breakouts measured negative. Skipping.`);
+    return { ...base('breakout in low volatility'), context };
   }
 
-  // ---- Volatility gate: measured as the single strongest predictor ----------------------
-  if (atrPct < CONFIG.minAtrPct) {
-    notes.push(
-      `Volatility is too low (ATR ${atrPct.toFixed(2)}% of price). Measured expectancy in this band was NEGATIVE (−0.14% to −0.17% per trade). Skipping.`,
-    );
-    return { ...blank('breakout in low volatility'), context };
-  }
-
-  // ---- Build the trade -----------------------------------------------------------------
   const side: Direction = brokeUp ? 'long' : 'short';
-  const stopDistance = atr * CONFIG.atrStopMult;
-  const entry = roundPrice(price);
-  const stop = roundPrice(brokeUp ? price - stopDistance : price + stopDistance);
-  const takeProfit = roundPrice(brokeUp ? price + stopDistance * CONFIG.rewardRisk : price - stopDistance * CONFIG.rewardRisk);
+  const entry = price;
+  const stop = brokeUp ? price - stopDistance : price + stopDistance;
+  const take = brokeUp ? price + stopDistance * rr : price - stopDistance * rr;
 
-  // Confidence = measured expectancy for this exact situation, not an invented score.
   const lift =
     lookupLift(CONFIDENCE_LIFT.atrPct, atrPct) +
     lookupLift(CONFIDENCE_LIFT.rangeWidthPct, rangeWidthPct) +
     lookupLift(CONFIDENCE_LIFT.distEma50Pct, distEma50Pct);
-  // Map measured % expectancy to a 0-100 score: +2%/trade => ~80, 0%/trade => ~45.
-  const confidence = Math.max(0, Math.min(92, Math.round(45 + lift * 12)));
+  let confidence = Math.max(0, Math.min(92, Math.round(45 + lift * 12)));
+  if (strat.id === 'gold-breakout') confidence = Math.min(92, confidence + 8); // best profit factor measured
 
   const reasons = [
-    `Price closed ${brokeUp ? 'above' : 'below'} the ${CONFIG.lookback}-day range (${roundPrice(rangeLow)}–${roundPrice(rangeHigh)}).`,
-    `Volatility is high enough for a wide stop: ATR is ${atrPct.toFixed(2)}% of price.`,
-    `Stop is ${CONFIG.atrStopMult}× ATR away (${roundPrice(atr)}), which keeps it outside normal noise.`,
-    `Target is ${CONFIG.rewardRisk}R — far enough that the few winners pay for the many losers.`,
+    `Price closed ${brokeUp ? 'above' : 'below'} the ${lookback}-bar range (${roundPrice(rangeLow)}–${roundPrice(rangeHigh)}).`,
+    `ATR is ${atrPct.toFixed(2)}% of price, so a ${strat.params.atrStop}× ATR stop (${roundPrice(atr)}) sits outside normal noise.`,
+    `Target is ${rr}R — far enough that the few winners pay for the many losers.`,
   ];
+  if (strat.params.longOnly) reasons.push('Long side only: gold has trended up for two decades, and shorts measured worse in every test.');
 
-  // Conditions measured to be unhelpful get called out.
-  if (atrPct < 2.5) notes.push(`ATR is only ${atrPct.toFixed(2)}%. Signals in the 0.9–2.5% band were the weakest measured group.`);
-  if (rangeWidthPct < 12) notes.push(`The ${CONFIG.lookback}-day range is narrow (${rangeWidthPct.toFixed(1)}% of price). Wide ranges broke out better.`);
-  if (distEma50Pct > 5) notes.push('Price is well extended above the 50 EMA — measured as a GOOD filter on crypto, but be ready for a fast retrace.');
-  notes.push(
-    `Measured over ${MEASURED.crypto.trades.toLocaleString()} crypto breakout trades: ${MEASURED.crypto.winRate}% win rate, +${MEASURED.crypto.perTradePct}% per trade. It still lost money in ${MEASURED.crypto.losingYears}.`,
-  );
-  notes.push('At 4R a losing streak of 6-8 trades is normal. Size so that streak does not end you.');
+  if (atrPct < 2.5) notes.push(`ATR is ${atrPct.toFixed(2)}% — signals in the 0.9–2.5% band were the weakest measured group.`);
+  notes.push(`Measured over ${strat.record.trades.toLocaleString()} trades (${strat.record.span}): ${strat.record.winRate}% win rate, ${strat.record.perTradePct > 0 ? '+' : ''}${strat.record.perTradePct}% per trade, profit factor ${strat.record.profitFactor}.`);
+  notes.push(strat.record.note);
+  notes.push(`At ${rr}R a losing streak of 6-9 trades is normal. Size so that streak cannot end you.`);
 
-  return {
-    symbol,
-    timeframe,
-    assetKind,
-    direction: side,
-    setup: `breakout ${CONFIG.lookback}d · ${CONFIG.atrStopMult}×ATR stop · ${CONFIG.rewardRisk}R target`,
-    reasons,
-    entry,
-    stop,
-    takeProfit,
-    invalidation: stop,
-    riskPerUnit: Math.abs(entry - stop),
-    rewardRisk: CONFIG.rewardRisk,
-    confidence,
-    trackRecord: MEASURED.crypto,
-    context,
-    regime: `${brokeUp ? 'upside' : 'downside'} breakout, ATR ${atrPct.toFixed(1)}%`,
-    notes,
-  };
+  return stopped(side, entry, stop, take, reasons, confidence);
 }
