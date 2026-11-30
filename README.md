@@ -31,6 +31,8 @@ rate-governs every upstream call.
   saved per symbol.
 - **Rate governor** — one sliding-window budget per Polygon asset class with a priority queue (charts before
   watchlist quotes), in-memory cache and in-flight de-duplication, so a free 5 req/min key never triggers a 429.
+- **Demo mode** — with no `POLYGON_API_KEY` the same proxy answers with deterministic, session-aware
+  simulated data (`lib/demo/`), so the terminal is fully usable offline; the header labels the feed.
 
 ## Stack
 
@@ -41,10 +43,15 @@ Next.js 16 (App Router) · React 19 · TypeScript (strict) · Tailwind CSS 4 · 
 ```bash
 git clone https://github.com/satenders124/Charting-view.git
 cd Charting-view
-cp .env.example .env.local        # then paste your Polygon / Massive API key
 npm install
-npm run dev                       # http://localhost:3000
+npm run dev                       # http://localhost:3000 — works immediately, no key needed
 ```
+
+**No API key? It still runs.** Without `POLYGON_API_KEY` the proxy serves a deterministic market
+simulator (charts, watchlist, symbol search, live candles) and the header shows an amber
+`Demo data · simulated` badge. For real market data, copy `.env.example` to `.env.local`, paste your
+Polygon / Massive key and restart. See [DEMO.md](DEMO.md) for how the simulator works and what it
+emulates.
 
 | Script                | What it does                                             |
 | --------------------- | -------------------------------------------------------- |
@@ -59,7 +66,7 @@ Node 20 or newer.
 
 | Variable                     | Default | Meaning                                                                                          |
 | ---------------------------- | ------- | ------------------------------------------------------------------------------------------------ |
-| `POLYGON_API_KEY`            | —       | **Required.** Read only by `app/api/polygon/[...path]/route.ts`; never sent to the browser.       |
+| `POLYGON_API_KEY`            | —       | Optional. When absent the proxy serves simulated demo data instead. Read only on the server; never sent to the browser. |
 | `POLYGON_RATE_LIMIT_PER_MIN` | `5`     | Requests per minute for every asset class you don't list below.                                   |
 | `POLYGON_RATE_LIMITS`        | —       | Per-class overrides, comma separated `class:rate`; `0` = unlimited. Classes: `stocks`, `crypto`, `forex`, `indices`, `reference`. |
 
@@ -114,6 +121,7 @@ a Durable Object if you need a hard global cap.
 ```
 app/
   api/polygon/[...path]/route.ts    proxy: key injection, cache, per-class rate governor (+ priority queue)
+                                    and the demo fallback when no key is configured
   api/health/route.ts               budget info for the client ({ limits: { stocks, crypto, forex, indices, reference } })
   page.tsx · layout.tsx · globals.css · icon.svg
 components/

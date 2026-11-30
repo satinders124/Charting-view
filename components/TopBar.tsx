@@ -22,6 +22,7 @@ import {
   Undo2,
 } from 'lucide-react';
 import { useTerminal } from './terminal-store';
+import { useDataSource } from '@/lib/useDataSource';
 import { Menu, MenuItem, MenuLabel, MenuSeparator } from './Menu';
 import { useRateLimits } from '@/lib/rateBudget';
 import { BUDGET_CLASSES, classForAsset, describeLimit, isUnlimited, type BudgetClass } from '@/lib/rateLimits';
@@ -143,6 +144,7 @@ const BUDGET_LABELS: Record<BudgetClass, string> = {
 function MarketStatus() {
   const { activePane } = useTerminal();
   const { limits } = useRateLimits();
+  const dataSource = useDataSource();
   const [now, setNow] = useState<number | null>(null);
   useEffect(() => {
     setNow(Date.now());
@@ -173,13 +175,22 @@ function MarketStatus() {
         <span className={`h-2 w-2 rounded-full ${open ? 'pv-live-dot bg-tv-up' : 'bg-tv-muted'}`} />
         {label}
       </span>
-      <span
-        className="hidden rounded-sm border border-tv-border px-1.5 py-0.5 text-[11px] text-tv-muted lg:inline"
-        title={`Polygon request budgets per asset class — ${breakdown}. The proxy queues requests above a class's budget (configure with POLYGON_RATE_LIMITS).`}
-      >
-        Polygon · {BUDGET_LABELS[cls]} {describeLimit(limit)}
-        {delayText}
-      </span>
+      {dataSource === 'demo' ? (
+        <span
+          className="hidden rounded-sm border border-tv-crypto/50 bg-tv-crypto/10 px-1.5 py-0.5 text-[11px] text-tv-crypto lg:inline"
+          title="No POLYGON_API_KEY is configured, so the proxy is serving simulated candles from lib/demo. Add a key to .env.local and restart for live Polygon data."
+        >
+          Demo data · simulated
+        </span>
+      ) : (
+        <span
+          className="hidden rounded-sm border border-tv-border px-1.5 py-0.5 text-[11px] text-tv-muted lg:inline"
+          title={`Polygon request budgets per asset class — ${breakdown}. The proxy queues requests above a class's budget (configure with POLYGON_RATE_LIMITS).`}
+        >
+          Polygon · {BUDGET_LABELS[cls]} {describeLimit(limit)}
+          {delayText}
+        </span>
+      )}
     </>
   );
 }
@@ -187,6 +198,7 @@ function MarketStatus() {
 export default function TopBar() {
   const t = useTerminal();
   const pane = t.activePane;
+  const dataSource = useDataSource();
 
   const toggleFullscreen = () => {
     if (document.fullscreenElement) void document.exitFullscreen();
@@ -348,7 +360,9 @@ export default function TopBar() {
       {/* Right side */}
       <div className="ml-auto flex items-center gap-3 pr-1">
         <MarketStatus />
-        <span className="hidden text-[12px] text-tv-muted lg:inline">Data by Polygon.io</span>
+        <span className="hidden text-[12px] text-tv-muted lg:inline">
+          {dataSource === 'demo' ? 'Simulated feed' : 'Data by Polygon.io'}
+        </span>
         <IconButton icon={<Maximize2 size={16} />} title="Toggle fullscreen" onClick={toggleFullscreen} />
       </div>
     </header>
